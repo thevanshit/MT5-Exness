@@ -57,6 +57,8 @@ func NewOMS(client *binance.Client, database *db.DB, risk *RiskManager) *OMS {
 	}
 }
 
+func (o *OMS) SetOnOrderUpdate(f func(*types.WSOrderPayload)) { o.onOrderUpdate = f }
+
 func (o *OMS) Start() {
 	o.wg.Add(1)
 	go o.run()
@@ -135,8 +137,8 @@ func (o *OMS) executeOrder(req *OrderRequest) {
 func (o *OMS) respToOrder(r *binance.OrderResp, req *OrderRequest) *types.Order {
 	price, _ := decimal.NewFromString(r.Price)
 	sp, _ := decimal.NewFromString(r.StopPrice)
-	qty, _ := decimal.NewFromString(r.Qty)
-	eq, _ := decimal.NewFromString(r.Qty)
+	qty, _ := decimal.NewFromString(r.OrigQty)
+	eq, _ := decimal.NewFromString(r.ExecutedQty)
 	ap, _ := decimal.NewFromString(r.AvgPrice)
 	return &types.Order{
 		ClientOrderID:   r.ClientOrderID,
@@ -320,8 +322,8 @@ func (o *OMS) GetOrder(symbol, clientOrderID string) (*types.Order, error) {
 	if err != nil {
 		return nil, err
 	}
-	qty, _ := decimal.NewFromString(resp.Qty)
-	eq, _ := decimal.NewFromString(resp.Qty)
+	qty, _ := decimal.NewFromString(resp.OrigQty)
+	eq, _ := decimal.NewFromString(resp.ExecutedQty)
 	ap, _ := decimal.NewFromString(resp.AvgPrice)
 	sp, _ := decimal.NewFromString(resp.StopPrice)
 	p, _ := decimal.NewFromString(resp.Price)
@@ -363,8 +365,8 @@ func (o *OMS) Reconcile(ctx context.Context) error {
 		if _, exists := localMap[eo.ClientOrderID]; !exists {
 			logger.Warn().Str("orderId", eo.ClientOrderID).Msg("found missing local order from exchange")
 			price, _ := decimal.NewFromString(eo.Price)
-			qty, _ := decimal.NewFromString(eo.Qty)
-			eq, _ := decimal.NewFromString(eo.Qty)
+			qty, _ := decimal.NewFromString(eo.OrigQty)
+			eq, _ := decimal.NewFromString(eo.ExecutedQty)
 			order := &types.Order{
 				ClientOrderID:   eo.ClientOrderID,
 				ExchangeOrderID:  fmt.Sprintf("%d", eo.OrderID),
@@ -384,8 +386,67 @@ func (o *OMS) Reconcile(ctx context.Context) error {
 	return nil
 }
 
+func (o *OMS) OnOrderUpdate(p *types.WSOrderPayload) {
+	order := &types.Order{
+		ClientOrderID:   p.ClientOrderID,
+		ExchangeOrderID: fmt.Sprintf("%d", p.OrderID),
+		Symbol:          types.Symbol(p.Symbol),
+		Side:            types.OrderSide(p.Side),
+		Type:            types.OrderType(p.Type),
+		Status:          types.OrderStatus(p.Status),
+		Price:           decimal.NewFromFloat(p.Price),
+		StopPrice:       decimal.NewFromFloat(p.StopPrice),
+		Qty:             decimal.NewFromFloat(p.Qty),
+		ExecutedQty:     decimal.NewFromFloat(p.ExecutedQty),
+		AvgPrice:        decimal.NewFromFloat(p.AvgPrice),
+		CreateTime:      p.CreateTime,
+		UpdateTime:      p.UpdateTime,
+	}
+	o.orders.Store(p.ClientOrderID, order)
+	go func() {
+		if o.db != nil {
+			o.db.UpsertOrder(context.Background(), order)
+		}
+	}()
+}
+
 func (o *OMS) Stop() {
 	close(o.done)
 	o.wg.Wait()
 	logger.Info().Msg("oms stopped")
+}
+
+func (o *OMS) HandleOrderUpdate(payload *types.WSOrderPayload) {
+	if o.onOrderUpdate != nil {
+		o.onOrderUpdate(payload)
+	}
+}
+
+func (o *OMS) SyncFromExchange(ctx context.Context) {
+	if o.client == nil {
+		return
+	}
+	openOrders, err := o.client.GetOpenOrders()
+	if err != nil {
+		logger.Error().Err(err).Msg("failed to get open orders for sync")
+		return
+	}
+	for _, oo := range openOrders {
+		qty, _ := decimal.NewFromString(oo.OrigQty)
+		eq, _ := decimal.NewFromString(oo.ExecutedQty)
+		price, _ := decimal.NewFromString(oo.Price)
+		order := &types.Order{
+			ClientOrderID:   oo.ClientOrderID,
+			ExchangeOrderID:  fmt.Sprintf("%d", oo.OrderID),
+			Symbol:          types.Symbol(oo.Symbol),
+			Side:            types.OrderSide(oo.Side),
+			Type:            types.OrderType(oo.Type),
+			Status:          types.OrderStatus(oo.Status),
+			Qty:             qty,
+			ExecutedQty:     eq,
+			AvgPrice:        price,
+		}
+		o.orders.Store(oo.ClientOrderID, order)
+	}
+	logger.Info().Int("count", len(openOrders)).Msg("synced open orders from exchange")
 }

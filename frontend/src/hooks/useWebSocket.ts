@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useCallback } from 'react';
 import { useMarketStore, useOrderStore, useStrategyStore, useAppStore } from '../store';
-import type { WSMessage, WSTickerPayload, WSOrderbookPayload, WSCandlePayload, WSPositionPayload, WSStrategyPayload, WSOrderPayload } from '../types';
+import type { WSMessage, WSTickerPayload, WSOrderbookPayload, WSCandlePayload, WSPositionPayload, WSStrategyPayload, WSOrderPayload, WSTradePayload } from '../types';
 
 const WS_URL = `ws://${window.location.host}/ws`;
 
@@ -12,6 +12,7 @@ export function useWebSocket() {
   const setTicker = useMarketStore(state => state.setTicker);
   const setOrderbook = useMarketStore(state => state.setOrderbook);
   const addCandle = useMarketStore(state => state.addCandle);
+  const addTrade = useMarketStore(state => state.addTrade);
   const setPosition = useOrderStore(state => state.setPosition);
   const addOrder = useOrderStore(state => state.addOrder);
   const updateOrder = useOrderStore(state => state.updateOrder);
@@ -49,7 +50,7 @@ export function useWebSocket() {
         handleMessage(msg);
       } catch { /* ignore */ }
     };
-  }, [setTicker, setOrderbook, addCandle, setPosition, addOrder, updateOrder, addFill, updateStrategy, setActiveSignal, setWsConnected]);
+  }, [setTicker, setOrderbook, addCandle, addTrade, setPosition, addOrder, updateOrder, addFill, updateStrategy, setActiveSignal, setWsConnected]);
 
   const handleMessage = (msg: WSMessage) => {
     switch (msg.type) {
@@ -64,6 +65,9 @@ export function useWebSocket() {
           const candle = msg.data as WSCandlePayload;
           addCandle(msg.symbol || candle.symbol, candle.tf, candle);
         }
+        break;
+      case 'trade':
+        addTrade(msg.data as WSTradePayload);
         break;
       case 'position':
         setPosition(msg.data as WSPositionPayload);
@@ -110,12 +114,14 @@ export function useMarketData() {
   const tickers = useMarketStore(state => state.tickers);
   const orderbooks = useMarketStore(state => state.orderbooks);
   const candles = useMarketStore(state => state.candles);
+  const trades = useMarketStore(state => state.trades);
   const selectedSymbol = useMarketStore(state => state.selectedSymbol);
   const selectedTimeframe = useMarketStore(state => state.selectedTimeframe);
   const ticker = tickers[selectedSymbol];
   const orderbook = orderbooks[selectedSymbol];
   const symbolCandles = candles[selectedSymbol]?.[selectedTimeframe] || [];
-  return { ticker, orderbook, candles: symbolCandles, tickers, orderbooks };
+  const symbolTrades = trades[selectedSymbol] || [];
+  return { ticker, orderbook, candles: symbolCandles, trades: symbolTrades, tickers, orderbooks };
 }
 
 export function usePositions() {

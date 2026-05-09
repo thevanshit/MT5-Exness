@@ -357,7 +357,8 @@ type OrderResp struct {
 	Side           string  `json:"side"`
 	Type           string  `json:"type"`
 	Status         string  `json:"status"`
-	Qty            string  `json:"executedQty"`
+	OrigQty        string  `json:"origQty"`
+	ExecutedQty    string  `json:"executedQty"`
 	Price          string  `json:"price"`
 	StopPrice      string  `json:"stopPrice"`
 	AvgPrice       string  `json:"avgPrice"`
@@ -492,10 +493,10 @@ func (c *Client) NewTWAP(symbol, side string, quantity float64, duration int, li
 }
 
 type TWAPResp struct {
-	clientAlgoId string `json:"clientAlgoId"`
-	success      bool   `json:"success"`
-	avgPrice     string `json:"avgExecutionPrice"`
-	totalQty     string `json:"totalQty"`
+	ClientAlgoID string `json:"clientAlgoId"`
+	Success      bool   `json:"success"`
+	AvgPrice     string `json:"avgExecutionPrice"`
+	TotalQty     string `json:"totalQty"`
 }
 
 func (c *Client) GetAccount() (*AccountResp, error) {

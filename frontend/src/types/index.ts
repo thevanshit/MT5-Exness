@@ -97,6 +97,15 @@ export type OrderType = 'MARKET' | 'LIMIT' | 'STOP' | 'STOP_LIMIT';
 export type OrderStatus = 'NEW' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELED' | 'REJECTED';
 export type StrategyStatus = 'PENDING' | 'RUNNING' | 'PAUSED' | 'STOPPED' | 'ERROR';
 
+export interface WSTradePayload {
+  symbol: string;
+  id: number;
+  price: number;
+  qty: number;
+  time: number;
+  isBuyerMaker: boolean;
+}
+
 export interface NewOrderRequest {
   symbol: string;
   side: OrderSide;
@@ -104,6 +113,23 @@ export interface NewOrderRequest {
   qty: number;
   price?: number;
   stopPrice?: number;
+  strategyId?: string;
+}
+
+export interface OrderDisplay {
+  clientOrderId?: string;
+  orderId?: number;
+  symbol: string;
+  side: string;
+  type: string;
+  status: string;
+  price: number;
+  stopPrice?: number;
+  qty: number;
+  executedQty: number;
+  avgPrice?: number;
+  createTime: number;
+  updateTime?: number;
   strategyId?: string;
 }
 

@@ -46,10 +46,18 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/orders/cancel", s.handleCancelOrder)
 	s.mux.HandleFunc("/strategies", s.handleListStrategies)
 	s.mux.HandleFunc("/strategies/create", s.handleCreateStrategy)
+	s.mux.HandleFunc("/strategies/", s.handleStrategyAction)
 	s.mux.HandleFunc("/klines", s.handleGetKlines)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -227,6 +235,39 @@ func (s *Server) handleCreateStrategy(w http.ResponseWriter, r *http.Request) {
 		"symbol": strat.GetSymbol(),
 		"status": "running",
 	})
+}
+
+func (s *Server) handleStrategyAction(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Path[len("/strategies/"):]
+
+	var req struct {
+		Action string `json:"action"`
+	}
+	if json.NewDecoder(r.Body).Decode(&req) != nil {
+		http.Error(w, `{"error":"invalid request"}`, 400)
+		return
+	}
+
+	var err error
+	switch req.Action {
+	case "start":
+		err = s.engine.StartStrategy(id, r.Context(), nil)
+	case "stop":
+		err = s.engine.StopStrategy(id)
+	case "pause":
+		err = s.engine.PauseStrategy(id)
+	case "resume":
+		err = s.engine.ResumeStrategy(id)
+	default:
+		http.Error(w, `{"error":"unknown action"}`, 400)
+		return
+	}
+
+	if err != nil {
+		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), 404)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
 func (s *Server) handleGetKlines(w http.ResponseWriter, r *http.Request) {

@@ -135,15 +135,16 @@ func (c *WsClient) reconnect(ctx context.Context) bool {
 }
 
 type BinanceWS struct {
-	client   *WsClient
-	hub      interface{ BroadcastToSymbol(string, []byte) }
-	symbols  []string
-	ctx      context.Context
-	cancel   context.CancelFunc
-	onTicker func(*types.WSTickerPayload)
-	onDepth  func(string, *types.DepthUpdatePayload)
-	onKline  func(string, *types.WSCandlePayload)
-	onTrade  func(*types.WSTradePayload)
+	client     *WsClient
+	hub        interface{ BroadcastToSymbol(string, []byte) }
+	symbols    []string
+	timeframes []string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	onTicker   func(*types.WSTickerPayload)
+	onDepth    func(string, *types.DepthUpdatePayload)
+	onKline    func(string, *types.WSCandlePayload)
+	onTrade    func(*types.WSTradePayload)
 }
 
 func NewBinanceWS(hub interface{ BroadcastToSymbol(string, []byte) }) *BinanceWS {
@@ -155,17 +156,23 @@ func (b *BinanceWS) SetOnDepth(f func(string, *types.DepthUpdatePayload)) { b.on
 func (b *BinanceWS) SetOnKline(f func(string, *types.WSCandlePayload)) { b.onKline = f }
 func (b *BinanceWS) SetOnTrade(f func(*types.WSTradePayload)) { b.onTrade = f }
 
-func (b *BinanceWS) Connect(ctx context.Context, symbols []string) error {
+func (b *BinanceWS) Connect(ctx context.Context, symbols []string, timeframes ...string) error {
 	b.ctx, b.cancel = context.WithCancel(ctx)
 	b.symbols = symbols
+	b.timeframes = timeframes
+	if len(b.timeframes) == 0 {
+		b.timeframes = []string{"1m"}
+	}
 
-	streams := make([]string, 0, len(symbols)*4)
+	streams := make([]string, 0, len(symbols)*(3+len(b.timeframes)))
 	for _, s := range symbols {
 		sl := strings.ToLower(s)
+		for _, tf := range b.timeframes {
+			streams = append(streams, sl+"@kline_"+tf)
+		}
 		streams = append(streams,
 			sl+"@ticker@100ms",
 			sl+"@depth20@100ms",
-			sl+"@kline_1m@1000ms",
 			sl+"@trade@100ms",
 		)
 	}
@@ -219,8 +226,8 @@ func (b *BinanceWS) handleMessage(data []byte) {
 		b.handleTicker(sym, wrapper.Data)
 	case "depth20":
 		b.handleDepth(sym, wrapper.Data)
-	case "kline_1m":
-		b.handleKline(sym, wrapper.Data)
+	case "kline":
+		b.handleKline(sym, wrapper.Data, extractTF(wrapper.Stream))
 	case "trade":
 		b.handleTrade(sym, wrapper.Data)
 	}
@@ -281,7 +288,7 @@ func (b *BinanceWS) handleDepth(sym string, data json.RawMessage) {
 	b.broadcast(msg)
 }
 
-func (b *BinanceWS) handleKline(sym string, data json.RawMessage) {
+func (b *BinanceWS) handleKline(sym string, data json.RawMessage, tf string) {
 	var k struct {
 		K struct {
 			T  int64  `json:"t"`
@@ -300,7 +307,7 @@ func (b *BinanceWS) handleKline(sym string, data json.RawMessage) {
 
 	payload := &types.WSCandlePayload{
 		Symbol:    sym,
-		TF:        "1m",
+		TF:        tf,
 		Time:      k.K.T,
 		Open:      types.StrToFloat(k.K.O),
 		High:      types.StrToFloat(k.K.H),
@@ -380,9 +387,23 @@ func extractSymbol(stream string) string {
 func extractEventType(stream string) string {
 	parts := strings.Split(stream, "@")
 	if len(parts) > 1 {
-		return parts[1]
+		et := parts[1]
+		if et == "kline" || strings.HasPrefix(et, "kline_") {
+			return "kline"
+		}
+		return et
 	}
 	return ""
+}
+
+func extractTF(stream string) string {
+	parts := strings.Split(stream, "@")
+	for _, p := range parts {
+		if strings.HasPrefix(p, "kline_") {
+			return strings.TrimPrefix(p, "kline_")
+		}
+	}
+	return "1m"
 }
 
 func (b *BinanceWS) Close() {
@@ -395,22 +416,38 @@ func (b *BinanceWS) Close() {
 }
 
 type UserDataWS struct {
-	client    *WsClient
-	listenKey string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	onOrder   func(*types.WSOrderPayload)
+	client     *WsClient
+	listenKey  string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	onOrder    func(*types.WSOrderPayload)
+	onBalance  func(string, string, string)
+	keepAlive  *time.Ticker
 }
 
 func NewUserDataWS() *UserDataWS {
 	return &UserDataWS{}
 }
 
+func (u *UserDataWS) SetOnOrder(f func(*types.WSOrderPayload)) { u.onOrder = f }
+func (u *UserDataWS) SetOnBalance(f func(string, string, string)) { u.onBalance = f }
+
 func (u *UserDataWS) Connect(ctx context.Context, listenKey string) error {
 	u.ctx, u.cancel = context.WithCancel(ctx)
 	u.listenKey = listenKey
 	url := "wss://stream.binance.com:9443/stream?listenKey=" + listenKey
 	u.client = NewWsClient(url)
+	u.keepAlive = time.NewTicker(30 * time.Minute)
+	go func() {
+		for {
+			select {
+			case <-u.ctx.Done():
+				return
+			case <-u.keepAlive.C:
+				// Keep alive is handled by signed request from main
+			}
+		}
+	}()
 	return u.client.Connect(ctx, u.handleMessage, nil)
 }
 
@@ -432,18 +469,18 @@ func (u *UserDataWS) handleMessage(data []byte) {
 
 	if event.Event == "executionReport" {
 		var e struct {
-			Symbol   string `json:"s"`
-			OrderID  int64  `json:"i"`
-			ClientID string `json:"c"`
-			Side     string `json:"S"`
-			Type     string `json:"o"`
-			Status   string `json:"X"`
-			Qty      string `json:"q"`
-			Price    string `json:"p"`
-			StopPrc  string `json:"P"`
-			ExecQty  string `json:"l"`
-			AvgPrice string `json:"L"`
-			Time     int64  `json:"T"`
+			Symbol    string `json:"s"`
+			OrderID   int64  `json:"i"`
+			ClientID  string `json:"c"`
+			Side      string `json:"S"`
+			Type      string `json:"o"`
+			Status    string `json:"X"`
+			Qty       string `json:"q"`
+			Price     string `json:"p"`
+			StopPrc   string `json:"P"`
+			ExecQty   string `json:"l"`
+			AvgPrice  string `json:"L"`
+			Time      int64  `json:"T"`
 			UpdateTime int64 `json:"u"`
 		}
 		if json.Unmarshal(wrapper.Data, &e) == nil && u.onOrder != nil {
@@ -462,6 +499,19 @@ func (u *UserDataWS) handleMessage(data []byte) {
 				CreateTime:    e.Time,
 				UpdateTime:    e.UpdateTime,
 			})
+		}
+	} else if event.Event == "outboundAccountPosition" || event.Event == "balanceUpdate" {
+		var e struct {
+			Balances []struct {
+				Asset  string `json:"a"`
+				Free   string `json:"f"`
+				Locked string `json:"l"`
+			} `json:"B"`
+		}
+		if json.Unmarshal(wrapper.Data, &e) == nil && u.onBalance != nil {
+			for _, b := range e.Balances {
+				u.onBalance(b.Asset, b.Free, b.Locked)
+			}
 		}
 	}
 }

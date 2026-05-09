@@ -22,6 +22,7 @@ type Hub struct {
 	broadcast  chan []byte
 	register   chan *Client
 	unregister chan *Client
+	stop       chan struct{}
 	mu         sync.Mutex
 	symbolSubs map[string]map[*Client]bool
 }
@@ -53,6 +54,7 @@ func NewHub() *Hub {
 		broadcast:  make(chan []byte, 1000),
 		register:   make(chan *Client, 100),
 		unregister: make(chan *Client, 100),
+		stop:       make(chan struct{}),
 		symbolSubs: make(map[string]map[*Client]bool),
 	}
 }
@@ -84,8 +86,21 @@ func (h *Hub) Run() {
 				}
 			}
 			h.mu.Unlock()
+		case <-h.stop:
+			logger.Info().Msg("hub stopped")
+			return
 		}
 	}
+}
+
+func (h *Hub) Stop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients {
+		close(client.send)
+		delete(h.clients, client)
+	}
+	h.symbolSubs = nil
 }
 
 func (h *Hub) removeClient(c *Client) {

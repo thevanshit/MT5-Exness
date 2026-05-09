@@ -83,22 +83,27 @@ export function OrderBook() {
 }
 
 export function RecentTrades() {
-  const { ticker } = useMarketData();
+  const { trades } = useMarketData();
+  const items = trades.length > 0 ? trades.slice(0, 20) : [];
   return (
     <div className="bg-gray-900 rounded-lg h-full flex flex-col">
       <div className="p-3 border-b border-gray-800">
         <h3 className="text-gray-400 text-xs font-medium uppercase">Recent Trades</h3>
       </div>
       <div className="flex-1 overflow-y-auto p-3 space-y-1">
-        {Array.from({ length: 15 }).map((_, i) => (
-          <div key={i} className="flex justify-between text-xs py-0.5">
-            <span className={i % 2 === 0 ? 'text-red-400' : 'text-green-400'}>
-              {formatPrice(ticker?.lastPrice || 0 + (Math.random() - 0.5) * 10)}
-            </span>
-            <span className="text-gray-400">{formatQty(Math.random() * 2)}</span>
-            <span className="text-gray-500">{new Date().toLocaleTimeString()}</span>
-          </div>
-        ))}
+        {items.length === 0 ? (
+          <div className="text-gray-500 text-xs text-center py-4">Waiting for trades...</div>
+        ) : (
+          items.map((t, i) => (
+            <div key={t.id || i} className="flex justify-between text-xs py-0.5">
+              <span className={t.isBuyerMaker ? 'text-red-400' : 'text-green-400'}>
+                {formatPrice(t.price)}
+              </span>
+              <span className="text-gray-400">{formatQty(t.qty)}</span>
+              <span className="text-gray-500">{new Date(t.time).toLocaleTimeString()}</span>
+            </div>
+          ))
+        )}
       </div>
     </div>
   );

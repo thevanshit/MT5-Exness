@@ -1,5 +1,5 @@
 import React from 'react';
-import { useAppStore } from '../store';
+import { useAppStore, useOrderStore, useStrategyStore } from '../store';
 import { useBalance } from '../hooks/useWebSocket';
 import { formatPrice } from '../utils/format';
 
@@ -7,11 +7,8 @@ export function TopBar() {
   const { wsConnected } = useAppStore();
   const balance = useBalance();
 
-  const totalEquity = Object.entries(balance).reduce((sum, [_, b]) => {
-    if (['USDT', 'BUSD', 'BTC'].includes(_)) {
-      return sum + b.free + b.locked;
-    }
-    return sum;
+  const totalEquity = Object.values(balance).reduce((sum, b) => {
+    return sum + (b.free || 0) + (b.locked || 0);
   }, 0);
 
   return (
@@ -42,13 +39,20 @@ export function TopBar() {
 }
 
 export function StatusBar() {
+  const orders = useOrderStore(state => state.orders);
+  const positions = useOrderStore(state => state.positions);
+  const strategies = useStrategyStore(state => state.strategies);
+  const openOrders = orders.filter(o => o.status === 'NEW' || o.status === 'PARTIALLY_FILLED').length;
+  const openPositions = Object.keys(positions).length;
+  const activeStrategies = strategies.filter(s => s.status === 'RUNNING').length;
+
   return (
     <div className="h-6 bg-gray-950 border-t border-gray-800 flex items-center justify-between px-4 text-xs text-gray-500">
       <div className="flex gap-4">
         <span>Binance Spot</span>
-        <span>Latency: 12ms</span>
-        <span>Orders: 0</span>
-        <span>Strategies: 0</span>
+        <span>Orders: {openOrders}</span>
+        <span>Positions: {openPositions}</span>
+        <span>Strategies: {activeStrategies}</span>
       </div>
       <div className="flex gap-4">
         <span>MT5-Exness Terminal</span>
@@ -62,10 +66,10 @@ export function Sidebar() {
   const { activeTab, setActiveTab } = useAppStore();
 
   const tabs = [
-    { id: 'trade', label: 'Trade', icon: '📈' },
-    { id: 'chart', label: 'Chart', icon: '📊' },
-    { id: 'strategies', label: 'Strategies', icon: '⚡' },
-    { id: 'orders', label: 'Orders', icon: '📋' },
+    { id: 'trade', label: 'Trade', icon: 'T' },
+    { id: 'chart', label: 'Chart', icon: 'C' },
+    { id: 'strategies', label: 'Strategies', icon: 'S' },
+    { id: 'orders', label: 'Orders', icon: 'O' },
   ];
 
   return (
@@ -80,7 +84,7 @@ export function Sidebar() {
               : 'text-gray-500 hover:bg-gray-800 hover:text-gray-300'
           }`}
         >
-          <span className="text-base">{tab.icon}</span>
+          <span className="text-sm font-bold">{tab.icon}</span>
           <span>{tab.label}</span>
         </button>
       ))}

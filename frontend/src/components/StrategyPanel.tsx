@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useStrategyStore } from '../store';
 import { formatPnl, formatPct } from '../utils/format';
-import type { WSStrategyPayload } from '../types';
+import type { WSStrategyPayload, NewStrategyRequest } from '../types';
 
 const STRATEGY_TYPES = [
   { type: 'grid', name: 'Grid Trading', description: 'Place buy/sell orders at price intervals', params: ['levels', 'spacing', 'qty'] },
@@ -70,9 +70,23 @@ export function StrategyPanel() {
               </div>
             ))}
             <button
-              onClick={() => {
-                console.log('Create strategy', newStrategy);
-                setShowCreate(false);
+              onClick={async () => {
+                const req: NewStrategyRequest = {
+                  name: newStrategy.name,
+                  strategyType: newStrategy.type,
+                  symbol: newStrategy.symbol,
+                  params: newStrategy.params,
+                };
+                try {
+                  const res = await fetch('/api/strategies/create', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(req),
+                  });
+                  if (res.ok) setShowCreate(false);
+                } catch (err) {
+                  console.error('Strategy creation failed:', err);
+                }
               }}
               className="w-full bg-green-600 text-white text-xs py-2 rounded font-medium hover:bg-green-700"
             >
@@ -120,10 +134,28 @@ export function StrategyPanel() {
                 </div>
               </div>
               <div className="flex gap-2 mt-2">
-                <button className="flex-1 bg-gray-700 text-white text-xs py-1 rounded hover:bg-gray-600">
+                <button
+                  className="flex-1 bg-gray-700 text-white text-xs py-1 rounded hover:bg-gray-600"
+                  onClick={async () => {
+                    await fetch(`/api/strategies/${s.id}`, {
+                      method: 'PUT',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ action: s.status === 'RUNNING' ? 'pause' : 'resume' }),
+                    });
+                  }}
+                >
                   {s.status === 'RUNNING' ? 'Pause' : 'Resume'}
                 </button>
-                <button className="flex-1 bg-red-900 text-red-400 text-xs py-1 rounded hover:bg-red-800">
+                <button
+                  className="flex-1 bg-red-900 text-red-400 text-xs py-1 rounded hover:bg-red-800"
+                  onClick={async () => {
+                    await fetch(`/api/strategies/${s.id}`, {
+                      method: 'PUT',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ action: 'stop' }),
+                    });
+                  }}
+                >
                   Stop
                 </button>
               </div>

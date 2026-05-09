@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createChart, IChartApi, ISeriesApi, CandlestickData, Time } from 'lightweight-charts';
 import { useMarketData } from '../hooks/useWebSocket';
 import { useMarketStore } from '../store';
@@ -84,6 +84,33 @@ export function Chart() {
       chart.remove();
     };
   }, []);
+
+  useEffect(() => {
+    const tfMap: Record<string, string> = {
+      '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1h', '4h': '4h', '1d': '1d', '1w': '1w',
+    };
+    fetch(`/api/klines?symbol=${selectedSymbol}&tf=${tfMap[selectedTimeframe] || '1m'}&limit=500`)
+      .then(r => r.json())
+      .then(data => {
+        if (Array.isArray(data)) {
+          const mapped = data.map((k: number[]) => ({
+            time: Math.floor(k[0] / 1000) as Time,
+            open: k[1],
+            high: k[2],
+            low: k[3],
+            close: k[4],
+            volume: k[5],
+          }));
+          candleSeriesRef.current?.setData(mapped);
+          volumeSeriesRef.current?.setData(mapped.map(c => ({
+            time: c.time,
+            value: c.volume,
+            color: c.close >= c.open ? 'rgba(34, 197, 94, 0.5)' : 'rgba(239, 68, 68, 0.5)',
+          })));
+        }
+      })
+      .catch(() => {});
+  }, [selectedSymbol, selectedTimeframe]);
 
   useEffect(() => {
     if (!candleSeriesRef.current || !volumeSeriesRef.current || candles.length === 0) return;

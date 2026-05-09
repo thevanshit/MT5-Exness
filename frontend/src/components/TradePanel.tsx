@@ -2,14 +2,16 @@ import React, { useState } from 'react';
 import { useMarketData } from '../hooks/useWebSocket';
 import { formatPrice, formatQty } from '../utils/format';
 import { useOrderStore } from '../store';
-import type { WSPositionPayload } from '../types';
+import type { WSPositionPayload, NewOrderRequest } from '../types';
 
-type OrderType = 'MARKET' | 'LIMIT' | 'STOP';
-type OrderSide = 'BUY' | 'SELL';
-
-interface OrderFormProps {
-  symbol: string;
-}
+const ORDER_TYPES = [
+  { value: 'MARKET', label: 'Market' },
+  { value: 'LIMIT', label: 'Limit' },
+  { value: 'STOP', label: 'Stop' },
+  { value: 'STOP_LIMIT', label: 'Stop Limit' },
+  { value: 'OCO', label: 'OCO' },
+  { value: 'TWAP', label: 'TWAP' },
+];
 
 export function TradePanel({ symbol }: OrderFormProps) {
   const [side, setSide] = useState<OrderSide>('BUY');
@@ -17,15 +19,35 @@ export function TradePanel({ symbol }: OrderFormProps) {
   const [qty, setQty] = useState('');
   const [price, setPrice] = useState('');
   const [stopPrice, setStopPrice] = useState('');
+  const [ocoAbove, setOcoAbove] = useState('');
+  const [ocoBelow, setOcoBelow] = useState('');
+  const [twapDuration, setTwapDuration] = useState('60');
+  const [twapQty, setTwapQty] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const { orderbook } = useMarketData();
 
   const midPrice = orderbook?.bids?.[0] && orderbook?.asks?.[0]
     ? (orderbook.bids[0][0] + orderbook.asks[0][0]) / 2
     : 0;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    console.log('Order submitted', { symbol, side, orderType, qty, price, stopPrice });
+    const order: NewOrderRequest = { symbol, side, type: orderType as OrderType, qty: parseFloat(qty) };
+    if (price) order.price = parseFloat(price);
+    if (stopPrice) order.stopPrice = parseFloat(stopPrice);
+    try {
+      const res = await fetch('/api/orders/place', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(order),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setQty('');
+      setPrice('');
+      setStopPrice('');
+    } catch (err) {
+      console.error('Order failed:', err);
+    }
   };
 
   const setPercentage = (pct: number) => {
@@ -52,20 +74,26 @@ export function TradePanel({ symbol }: OrderFormProps) {
       </div>
 
       <div className="p-4">
-        <div className="flex gap-2 mb-3">
-          {(['MARKET', 'LIMIT', 'STOP'] as OrderType[]).map(t => (
+        <div className="flex gap-2 mb-3 flex-wrap">
+          {ORDER_TYPES.map(t => (
             <button
-              key={t}
-              onClick={() => setOrderType(t)}
-              className={`px-3 py-1 text-xs rounded ${orderType === t ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400'}`}
+              key={t.value}
+              onClick={() => setOrderType(t.value as OrderType)}
+              className={`px-2 py-1 text-xs rounded ${orderType === t.value ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400'}`}
             >
-              {t}
+              {t.label}
             </button>
           ))}
+          <button
+            onClick={() => setShowAdvanced(!showAdvanced)}
+            className="px-2 py-1 text-xs rounded bg-gray-800 text-gray-400 hover:text-gray-300"
+          >
+            {showAdvanced ? 'Hide' : 'Advanced'}
+          </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3">
-          {orderType !== 'MARKET' && (
+          {orderType !== 'MARKET' && orderType !== 'TWAP' && (
             <div>
               <label className="text-xs text-gray-400 mb-1 block">Price</label>
               <input
@@ -78,7 +106,7 @@ export function TradePanel({ symbol }: OrderFormProps) {
             </div>
           )}
 
-          {orderType === 'STOP' && (
+          {(orderType === 'STOP' || orderType === 'STOP_LIMIT') && (
             <div>
               <label className="text-xs text-gray-400 mb-1 block">Stop Price</label>
               <input
@@ -89,6 +117,45 @@ export function TradePanel({ symbol }: OrderFormProps) {
                 className="w-full bg-gray-800 text-white text-sm px-3 py-2 rounded border border-gray-700 focus:outline-none focus:border-blue-500"
               />
             </div>
+          )}
+
+          {orderType === 'OCO' && (
+            <>
+              <div>
+                <label className="text-xs text-gray-400 mb-1 block">Take Profit Price</label>
+                <input type="number" value={ocoAbove} onChange={e => setOcoAbove(e.target.value)} className="w-full bg-gray-800 text-white text-sm px-3 py-2 rounded border border-gray-700" placeholder="Take profit" />
+              </div>
+              <div>
+                <label className="text-xs text-gray-400 mb-1 block">Stop Loss Price</label>
+                <input type="number" value={ocoBelow} onChange={e => setOcoBelow(e.target.value)} className="w-full bg-gray-800 text-white text-sm px-3 py-2 rounded border border-gray-700" placeholder="Stop loss" />
+              </div>
+            </>
+          )}
+
+          {orderType === 'TWAP' && (
+            <>
+              <div>
+                <label className="text-xs text-gray-400 mb-1 block">Duration (seconds)</label>
+                <input type="number" value={twapDuration} onChange={e => setTwapDuration(e.target.value)} className="w-full bg-gray-800 text-white text-sm px-3 py-2 rounded border border-gray-700" placeholder="60" />
+              </div>
+              <div>
+                <label className="text-xs text-gray-400 mb-1 block">Total Quantity</label>
+                <input type="number" value={twapQty} onChange={e => setTwapQty(e.target.value)} className="w-full bg-gray-800 text-white text-sm px-3 py-2 rounded border border-gray-700" placeholder="Total qty" />
+              </div>
+            </>
+          )}
+
+          {showAdvanced && (
+            <>
+              <div>
+                <label className="text-xs text-gray-400 mb-1 block">Trailing Delta (bps)</label>
+                <input type="number" placeholder="e.g. 100" className="w-full bg-gray-800 text-white text-sm px-3 py-2 rounded border border-gray-700" />
+              </div>
+              <div>
+                <label className="text-xs text-gray-400 mb-1 block">Strategy ID</label>
+                <input type="text" placeholder="optional" className="w-full bg-gray-800 text-white text-sm px-3 py-2 rounded border border-gray-700" />
+              </div>
+            </>
           )}
 
           <div>

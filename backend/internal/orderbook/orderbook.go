@@ -151,8 +151,8 @@ func (b *Book) ApplyUpdate(u *DepthUpdate) error {
 		return nil
 	}
 
-	applyLevels(b.bids, u.Bids, true)
-	applyLevels(b.asks, u.Asks, false)
+	b.bids = applyLevels(b.bids, u.Bids, true)
+	b.asks = applyLevels(b.asks, u.Asks, false)
 
 	if len(b.bids) > maxDepth {
 		b.bids = b.bids[:maxDepth]
@@ -203,7 +203,7 @@ func (b *Book) ToPayload(depth int) *types.WSOrderbookPayload {
 	}
 }
 
-func applyLevels(levels []Level, updates [][]string, isBid bool) {
+func applyLevels(levels []Level, updates [][]string, isBid bool) []Level {
 	for _, u := range updates {
 		if len(u) < 2 {
 			continue
@@ -214,7 +214,7 @@ func applyLevels(levels []Level, updates [][]string, isBid bool) {
 		}
 		qty, _ := decimal.NewFromString(u[1])
 		if qty.IsZero() {
-			removeLevel(levels, price)
+			levels = removeLevel(levels, price)
 			continue
 		}
 		idx := findLevelIdx(levels, price, isBid)
@@ -229,20 +229,23 @@ func applyLevels(levels []Level, updates [][]string, isBid bool) {
 			}
 		}
 	}
+	return levels
 }
 
-func removeLevel(levels []Level, price decimal.Decimal) {
+func removeLevel(levels []Level, price decimal.Decimal) []Level {
 	for i, l := range levels {
 		if l.Price.Equal(price) {
-			copy(levels[i:], levels[i+1:])
-			levels = levels[:len(levels)-1]
-			return
+			return append(levels[:i], levels[i+1:]...)
 		}
 	}
+	return levels
 }
 
 func findLevelIdx(levels []Level, price decimal.Decimal, isBid bool) int {
 	for i, l := range levels {
+		if l.Price.Equal(price) {
+			return i
+		}
 		if isBid {
 			if l.Price.LessThan(price) {
 				return i

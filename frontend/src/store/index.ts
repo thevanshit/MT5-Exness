@@ -1,27 +1,29 @@
 import { create } from 'zustand';
-import type { WSTickerPayload, WSOrderbookPayload, WSCandlePayload, WSPositionPayload, WSStrategyPayload } from '../types';
+import type { WSTickerPayload, WSOrderbookPayload, WSCandlePayload, WSPositionPayload, WSStrategyPayload, WSTradePayload, OrderDisplay } from '../types';
 
 interface MarketState {
   tickers: Record<string, WSTickerPayload>;
   orderbooks: Record<string, WSOrderbookPayload>;
   candles: Record<string, Record<string, WSCandlePayload[]>>;
+  trades: Record<string, WSTradePayload[]>;
   selectedSymbol: string;
   selectedTimeframe: string;
   setTicker: (ticker: WSTickerPayload) => void;
   setOrderbook: (ob: WSOrderbookPayload) => void;
   addCandle: (symbol: string, tf: string, candle: WSCandlePayload) => void;
   setCandles: (symbol: string, tf: string, candles: WSCandlePayload[]) => void;
+  addTrade: (trade: WSTradePayload) => void;
   setSelectedSymbol: (symbol: string) => void;
   setSelectedTimeframe: (tf: string) => void;
 }
 
 interface OrderState {
-  orders: Record<string, unknown>[];
+  orders: OrderDisplay[];
   positions: Record<string, WSPositionPayload>;
   recentFills: unknown[];
   balance: Record<string, { free: number; locked: number }>;
-  addOrder: (order: unknown) => void;
-  updateOrder: (order: unknown) => void;
+  addOrder: (order: OrderDisplay) => void;
+  updateOrder: (order: OrderDisplay) => void;
   setPosition: (pos: WSPositionPayload) => void;
   removePosition: (symbol: string) => void;
   addFill: (fill: unknown) => void;
@@ -51,6 +53,7 @@ export const useMarketStore = create<MarketState>((set) => ({
   tickers: {},
   orderbooks: {},
   candles: {},
+  trades: {},
   selectedSymbol: 'BTCUSDT',
   selectedTimeframe: '1m',
   setTicker: (ticker) =>
@@ -81,6 +84,13 @@ export const useMarketStore = create<MarketState>((set) => ({
     set(state => ({
       candles: { ...state.candles, [symbol]: { ...(state.candles[symbol] || {}), [tf]: candles } },
     })),
+  addTrade: (trade) =>
+    set(state => {
+      const existing = state.trades[trade.symbol] || [];
+      return {
+        trades: { ...state.trades, [trade.symbol]: [trade, ...existing].slice(0, 50) },
+      };
+    }),
   setSelectedSymbol: (symbol) => set({ selectedSymbol: symbol }),
   setSelectedTimeframe: (tf) => set({ selectedTimeframe: tf }),
 }));
@@ -95,8 +105,7 @@ export const useOrderStore = create<OrderState>((set) => ({
   updateOrder: (order) =>
     set(state => ({
       orders: state.orders.map(o =>
-        (o as { clientOrderId?: string }).clientOrderId === (order as { clientOrderId?: string }).clientOrderId
-          ? order : o
+        o.clientOrderId === order.clientOrderId ? order : o
       ),
     })),
   setPosition: (pos) =>

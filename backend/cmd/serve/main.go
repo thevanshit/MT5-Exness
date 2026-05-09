@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -42,9 +43,16 @@ func main() {
 	logger.Init("info", false)
 	logger.Info().Msg("starting Exness Trading Terminal")
 
-	cfg, err := config.Load("config.yaml")
-	if err != nil {
-		logger.Warn().Err(err).Msg("config not found, using defaults")
+	cfgPaths := []string{"config.yaml", "backend/config.yaml"}
+	var cfg *config.Config
+	for _, p := range cfgPaths {
+		if c, err := config.Load(p); err == nil {
+			cfg = c
+			break
+		}
+	}
+	if cfg == nil {
+		logger.Warn().Msg("config.yaml not found in any path, using defaults")
 		cfg = &config.Config{
 			Server:  config.ServerConfig{Host: "0.0.0.0", Port: 8080},
 			Binance: config.BinanceConfig{Testnet: true},
@@ -135,17 +143,20 @@ func (a *App) init(ctx context.Context) error {
 		}
 	})
 
-	bnWS.SetOnKline(func(symbol string, candle *types.WSCandlePayload) {
-		// update market data
-	})
-
 	// Connect user data stream if authenticated
 	if client != nil && apiKey != "" {
 		lk, err := client.StartUserStream()
 		if err == nil {
 			userWS := binance.NewUserDataWS()
 			userWS.SetOnOrder(func(order *types.WSOrderPayload) {
-				a.oms.OnOrderUpdate(order)
+				a.oms.HandleOrderUpdate(order)
+				// Broadcast order update to all WS clients
+				msg, _ := json.Marshal(types.WSMessage{
+					Type: "order",
+					Data: order,
+					Time: time.Now().UnixMilli(),
+				})
+				hub.Broadcast(msg)
 			})
 			userWS.SetOnBalance(func(asset, free, locked string) {
 				a.risk.UpdateBalance(asset,
@@ -160,7 +171,7 @@ func (a *App) init(ctx context.Context) error {
 		}
 	}
 
-	if err := bnWS.Connect(ctx, a.config.Market.Symbols); err != nil {
+	if err := bnWS.Connect(ctx, a.config.Market.Symbols, a.config.Market.Timeframes...); err != nil {
 		logger.Error().Err(err).Msg("binance ws connection failed")
 	}
 
@@ -197,7 +208,10 @@ func (a *App) start() {
 		w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	distPath := "../frontend/dist"
+	distPath := "frontend/dist"
+	if _, err := os.Stat(distPath); err != nil {
+		distPath = "../frontend/dist"
+	}
 	if _, err := os.Stat(distPath); err == nil {
 		mux.Handle("/", http.StripPrefix("/", http.FileServer(http.Dir(distPath))))
 		logger.Info().Msg("serving frontend from " + distPath)
