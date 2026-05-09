@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { useMarketData } from '../../hooks/useWebSocket';
-import { formatPrice, formatQty } from '../../utils/format';
-import { useOrderStore } from '../../store';
+import { useMarketData } from '../hooks/useWebSocket';
+import { formatPrice, formatQty } from '../utils/format';
+import { useOrderStore } from '../store';
+import type { WSPositionPayload } from '../types';
 
 type OrderType = 'MARKET' | 'LIMIT' | 'STOP';
 type OrderSide = 'BUY' | 'SELL';
@@ -164,7 +165,7 @@ export function PositionsList() {
           </tr>
         </thead>
         <tbody>
-          {posArray.map(pos => {
+          {posArray.map((pos: WSPositionPayload) => {
             const pnlPct = pos.entryPrice > 0 ? ((pos.markPrice - pos.entryPrice) / pos.entryPrice) * 100 : 0;
             const isProfit = pnlPct >= 0;
             return (
@@ -213,7 +214,7 @@ export function OrderBlotter() {
             </tr>
           </thead>
           <tbody>
-            {orders.slice(0, 20).map((o: any, i) => (
+            {orders.slice(0, 20).map((o, i) => (
               <tr key={i} className="border-b border-gray-800/50 hover:bg-gray-800/30">
                 <td className="px-3 py-2 text-gray-500">{new Date(o.createTime).toLocaleTimeString()}</td>
                 <td className="px-3 py-2 text-white font-medium">{o.symbol}</td>

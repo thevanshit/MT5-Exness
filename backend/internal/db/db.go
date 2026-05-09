@@ -308,7 +308,7 @@ func (db *DB) GetActiveStrategies(ctx context.Context) ([]types.StrategyRow, err
 		pnl, _ := decimal.NewFromString(r.PnL)
 		strats = append(strats, types.StrategyRow{
 			ID: r.ID, Name: r.Name, StrategyType: r.StrategyType,
-			Symbol: r.Symbol, Status: r.Status,
+			Symbol: r.Symbol, Status: types.StrategyStatus(r.Status),
 			PnL: pnl, TradesCount: r.TradesCount, WinCount: r.WinCount,
 		})
 	}

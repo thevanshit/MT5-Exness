@@ -90,25 +90,31 @@ func (b *Book) LastUpdateID() int64 { return b.lastUID.Load() }
 
 func (b *Book) SetLastUpdateID(uid int64) { b.lastUID.Store(uid) }
 
-func (b *Book) ApplySnapshot(lastUpdateID int64, bids, asks [][]interface{}) error {
+func (b *Book) ApplySnapshot(lastUpdateID int64, bids, asks [][]string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	for _, level := range bids {
-		price, err := toDecimal(level[0])
+		if len(level) < 2 {
+			continue
+		}
+		price, err := decimal.NewFromString(level[0])
 		if err != nil {
 			continue
 		}
-		qty, _ := toDecimal(level[1])
+		qty, _ := decimal.NewFromString(level[1])
 		b.bids = append(b.bids, Level{Price: price, Qty: qty})
 	}
 
 	for _, level := range asks {
-		price, err := toDecimal(level[0])
+		if len(level) < 2 {
+			continue
+		}
+		price, err := decimal.NewFromString(level[0])
 		if err != nil {
 			continue
 		}
-		qty, _ := toDecimal(level[1])
+		qty, _ := decimal.NewFromString(level[1])
 		b.asks = append(b.asks, Level{Price: price, Qty: qty})
 	}
 
@@ -197,13 +203,16 @@ func (b *Book) ToPayload(depth int) *types.WSOrderbookPayload {
 	}
 }
 
-func applyLevels(levels []Level, updates [][]interface{}, isBid bool) {
+func applyLevels(levels []Level, updates [][]string, isBid bool) {
 	for _, u := range updates {
-		price, err := toDecimal(u[0])
+		if len(u) < 2 {
+			continue
+		}
+		price, err := decimal.NewFromString(u[0])
 		if err != nil {
 			continue
 		}
-		qty, _ := toDecimal(u[1])
+		qty, _ := decimal.NewFromString(u[1])
 		if qty.IsZero() {
 			removeLevel(levels, price)
 			continue
@@ -263,20 +272,6 @@ func sortLevels(levels []Level, ascending bool) {
 	}
 }
 
-func toDecimal(v interface{}) (decimal.Decimal, error) {
-	switch val := v.(type) {
-	case float64:
-		return decimal.NewFromFloat(val), nil
-	case string:
-		return decimal.NewFromString(val)
-	case int:
-		return decimal.NewFromInt(int64(val)), nil
-	case int64:
-		return decimal.NewFromInt(val), nil
-	}
-	return decimal.Zero, nil
-}
-
 func float64FromDecimal(d decimal.Decimal) float64 {
 	f, _ := d.Float64()
 	return f
@@ -292,12 +287,12 @@ func min(a, b int) int {
 const maxDepth = 500
 
 type DepthUpdate struct {
-	LastUpdateID      int64
-	FirstUpdateID     int64
-	PreFinalUpdateID  int64
-	FinalUpdateID     int64
-	Bids              [][]interface{}
-	Asks              [][]interface{}
+	LastUpdateID     int64
+	FirstUpdateID    int64
+	PreFinalUpdateID int64
+	FinalUpdateID    int64
+	Bids             [][]string
+	Asks             [][]string
 }
 
 var ErrSequenceBroken = &OrderbookError{"sequence broken, need resync"}

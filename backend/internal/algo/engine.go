@@ -13,11 +13,11 @@ import (
 )
 
 type Strategy interface {
-	ID() string
-	Name() string
-	Symbol() types.Symbol
-	Status() types.StrategyStatus
-	Params() map[string]float64
+	GetID() string
+	GetName() string
+	GetSymbol() types.Symbol
+	GetStatus() types.StrategyStatus
+	GetParams() map[string]float64
 	Run(ctx context.Context, executor SignalExecutor) error
 	Stop() error
 	Pause() error
@@ -49,11 +49,11 @@ func NewEngine() *Engine {
 func (e *Engine) Register(s Strategy) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if _, exists := e.strategies[s.ID()]; exists {
-		return fmt.Errorf("strategy already registered: %s", s.ID())
+	if _, exists := e.strategies[s.GetID()]; exists {
+		return fmt.Errorf("strategy already registered: %s", s.GetID())
 	}
-	e.strategies[s.ID()] = s
-	logger.Info().Str("strategy", s.ID()).Str("name", s.Name()).Msg("strategy registered")
+	e.strategies[s.GetID()] = s
+	logger.Info().Str("strategy", s.GetID()).Str("name", s.GetName()).Msg("strategy registered")
 	return nil
 }
 
@@ -61,7 +61,7 @@ func (e *Engine) Start(ctx context.Context, executor SignalExecutor) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	for id, s := range e.strategies {
-		if s.Status() == types.StrategyStatusStopped {
+		if s.GetStatus() == types.StrategyStatusStopped {
 			continue
 		}
 		e.wg.Add(1)
@@ -131,10 +131,18 @@ func (e *Engine) ResumeStrategy(id string) error {
 	return s.Resume()
 }
 
-func (e *Engine) GetStrategy(id string) (Strategy, bool) {
+func (e *Engine) GetStrategy(id string) Strategy {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.strategies[id]
+	s, _ := e.strategies[id]
+	return s
+}
+
+func (e *Engine) HasStrategy(id string) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	_, ok := e.strategies[id]
+	return ok
 }
 
 func (e *Engine) ListStrategies() []Strategy {
@@ -162,25 +170,25 @@ func (e *Engine) EmitSignal(sig *types.Signal) {
 }
 
 type BaseStrategy struct {
-	ID        string
-	Name      string
-	Symbol    types.Symbol
-	status    atomic.Value
-	params    map[string]float64
-	mu        sync.RWMutex
-	executions int64
-	wins      int64
-	totalPnL  decimal.Decimal
-	createdAt time.Time
+	ID          string
+	Name        string
+	Symbol      types.Symbol
+	status      atomic.Value
+	params      map[string]float64
+	mu          sync.RWMutex
+	executions  int64
+	wins        int64
+	totalPnL    decimal.Decimal
+	CreatedAt   time.Time
 }
 
-func (b *BaseStrategy) ID() string             { return b.ID }
-func (b *BaseStrategy) Name() string           { return b.Name }
-func (b *BaseStrategy) Symbol() types.Symbol   { return b.Symbol }
-func (b *BaseStrategy) Status() types.StrategyStatus { return b.status.Load().(types.StrategyStatus) }
-func (b *BaseStrategy) Params() map[string]float64 { return b.params }
+func (b *BaseStrategy) GetID() string   { return b.ID }
+func (b *BaseStrategy) GetName() string  { return b.Name }
+func (b *BaseStrategy) GetSymbol() types.Symbol { return b.Symbol }
+func (b *BaseStrategy) GetStatus() types.StrategyStatus { return b.status.Load().(types.StrategyStatus) }
+func (b *BaseStrategy) GetParams() map[string]float64 { return b.params }
 
-func (b *BaseStrategy) setStatus(s types.StrategyStatus) { b.status.Store(s) }
+func (b *BaseStrategy) SetStatus(s types.StrategyStatus) { b.status.Store(s) }
 
 func (b *BaseStrategy) RecordExecution(pnl decimal.Decimal) {
 	atomic.AddInt64(&b.executions, 1)
@@ -201,7 +209,7 @@ func (b *BaseStrategy) WinRate() float64 {
 	return float64(w) / float64(exec)
 }
 
-func (b *BaseStrategy) PnL() decimal.Decimal {
+func (b *BaseStrategy) GetPnL() decimal.Decimal {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.totalPnL
@@ -211,33 +219,17 @@ func (b *BaseStrategy) Executions() int64 { return atomic.LoadInt64(&b.execution
 
 func (b *BaseStrategy) ToPayload() types.WSStrategyPayload {
 	b.mu.RLock()
-	defer b.mu.RUnlock()
+	pnl := b.totalPnL
+	b.mu.RUnlock()
+	pnlF, _ := pnl.Float64()
 	return types.WSStrategyPayload{
 		ID:      b.ID,
 		Name:    b.Name,
-		Status:  string(b.Status()),
+		Status:  string(b.GetStatus()),
 		Symbol:  b.Symbol.String(),
 		Params:  b.params,
-		PnL:     pnlToFloat(b.totalPnL),
+		PnL:     pnlF,
 		Trades:  int(atomic.LoadInt64(&b.executions)),
 		WinRate: b.WinRate(),
 	}
-}
-
-func pnlToFloat(d decimal.Decimal) float64 {
-	f, _ := d.Float64()
-	return f
-}
-
-type SignalHandler struct {
-	engine   *Engine
-	executor SignalExecutor
-}
-
-func NewSignalHandler(engine *Engine, executor SignalExecutor) *SignalHandler {
-	return &SignalHandler{engine: engine, executor: executor}
-}
-
-func (h *SignalHandler) Handle(sig *types.Signal) error {
-	return h.executor.Execute(sig)
 }

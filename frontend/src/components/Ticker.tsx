@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { useMarketData } from '../../hooks/useWebSocket';
-import { formatPrice, formatQty, formatPct, getChangeColor, abbreviateVolume } from '../../utils/format';
+import { useMarketData } from '../hooks/useWebSocket';
+import { formatPrice, formatQty, formatPct, getChangeColor, abbreviateVolume } from '../utils/format';
 
 const SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'AVAXUSDT'];
 

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createChart, IChartApi, ISeriesApi, CandlestickData, Time } from 'lightweight-charts';
-import { useMarketData, useMarketStore } from '../../hooks/useWebSocket';
-import { formatPrice, formatQty } from '../../utils/format';
+import { useMarketData } from '../hooks/useWebSocket';
+import { useMarketStore } from '../store';
+import { formatPrice, formatQty } from '../utils/format';
 
 const TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
 

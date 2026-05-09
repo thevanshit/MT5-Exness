@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { useStrategyStore } from '../../store';
-import { formatPnl, formatPct } from '../../utils/format';
+import { useStrategyStore } from '../store';
+import { formatPnl, formatPct } from '../utils/format';
+import type { WSStrategyPayload } from '../types';
 
 const STRATEGY_TYPES = [
   { type: 'grid', name: 'Grid Trading', description: 'Place buy/sell orders at price intervals', params: ['levels', 'spacing', 'qty'] },
@@ -87,7 +88,7 @@ export function StrategyPanel() {
             No strategies running.<br />Create one to get started.
           </div>
         ) : (
-          strategies.map(s => (
+          strategies.map((s: WSStrategyPayload) => (
             <div key={s.id} className="bg-gray-800 rounded-lg p-3">
               <div className="flex justify-between items-start mb-2">
                 <div>
@@ -136,10 +137,10 @@ export function StrategyPanel() {
 
 export function PerformancePanel() {
   const { strategies } = useStrategyStore();
-  const totalPnL = strategies.reduce((sum, s) => sum + s.pnl, 0);
-  const totalTrades = strategies.reduce((sum, s) => sum + s.trades, 0);
+  const totalPnL = strategies.reduce((sum: number, s: WSStrategyPayload) => sum + s.pnl, 0);
+  const totalTrades = strategies.reduce((sum: number, s: WSStrategyPayload) => sum + s.trades, 0);
   const avgWinRate = strategies.length > 0
-    ? strategies.reduce((sum, s) => sum + s.winRate, 0) / strategies.length
+    ? strategies.reduce((sum: number, s: WSStrategyPayload) => sum + s.winRate, 0) / strategies.length
     : 0;
 
   return (

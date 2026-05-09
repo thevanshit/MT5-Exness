@@ -1,13 +1,13 @@
 import React from 'react';
-import { useWebSocket, useMarketData } from '../hooks/useWebSocket';
-import { useMarketStore, useAppStore } from '../store';
-import { TopBar, StatusBar, Sidebar } from './Layout';
-import { TickerTape, SymbolSelector, MarketOverview } from './Ticker';
-import { OrderBook, RecentTrades } from './OrderBook';
-import { Chart } from './Chart';
-import { TradePanel, PositionsList, OrderBlotter } from './TradePanel';
-import { StrategyPanel, PerformancePanel } from './StrategyPanel';
-import { formatPrice, formatQty } from '../utils/format';
+import { useWebSocket, useMarketData } from './hooks/useWebSocket';
+import { useMarketStore, useAppStore } from './store';
+import { TopBar, StatusBar, Sidebar } from './components/Layout';
+import { TickerTape, SymbolSelector, MarketOverview } from './components/Ticker';
+import { OrderBook, RecentTrades } from './components/OrderBook';
+import { Chart } from './components/Chart';
+import { TradePanel, PositionsList, OrderBlotter } from './components/TradePanel';
+import { StrategyPanel, PerformancePanel } from './components/StrategyPanel';
+import { formatPrice, formatQty } from './utils/format';
 
 export default function App() {
   useWebSocket();

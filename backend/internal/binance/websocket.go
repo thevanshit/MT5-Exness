@@ -3,8 +3,12 @@ package binance
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -12,45 +16,150 @@ import (
 	"github.com/mt5-exness/backend/internal/types"
 )
 
-const (
-	pingInterval = 20 * time.Second
-	pongTimeout  = 60 * time.Second
-)
+type WsClient struct {
+	conn           *websocket.Conn
+	url            string
+	mu             sync.Mutex
+	done           chan struct{}
+	closed         atomic.Bool
+	onMsg          func([]byte)
+	onClose        func()
+	reconnectDelay time.Duration
+	maxReconnects  int
+	reconnects     int
+}
+
+func NewWsClient(url string) *WsClient {
+	return &WsClient{
+		url:            url,
+		done:           make(chan struct{}),
+		reconnectDelay: 3 * time.Second,
+		maxReconnects:  10,
+	}
+}
+
+func (c *WsClient) Connect(ctx context.Context, onMsg func([]byte), onClose func()) error {
+	c.onMsg = onMsg
+	c.onClose = onClose
+
+	dialer := websocket.Dialer{ReadBufferSize: 4096, WriteBufferSize: 4096}
+	conn, _, err := dialer.DialContext(ctx, c.url, nil)
+	if err != nil {
+		return fmt.Errorf("ws dial: %w", err)
+	}
+	c.conn = conn
+	go c.readLoop(ctx)
+	go c.pingLoop()
+	return nil
+}
+
+func (c *WsClient) readLoop(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error().Interface("panic", r).Msg("ws read loop panic")
+		}
+		c.mu.Lock()
+		if c.conn != nil {
+			c.conn.Close()
+		}
+		c.mu.Unlock()
+		if c.onClose != nil {
+			c.onClose()
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.done:
+			return
+		default:
+			c.mu.Lock()
+			conn := c.conn
+			c.mu.Unlock()
+			if conn == nil {
+				return
+			}
+			_, reader, err := conn.NextReader()
+			if err != nil {
+				return
+			}
+			data, err := io.ReadAll(reader)
+			if err != nil {
+				continue
+			}
+			if c.onMsg != nil {
+				c.onMsg(data)
+			}
+		}
+	}
+}
+
+func (c *WsClient) pingLoop() {
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+			c.mu.Lock()
+			conn := c.conn
+			c.mu.Unlock()
+			if conn != nil {
+				conn.WriteMessage(websocket.PingMessage, nil)
+			}
+		}
+	}
+}
+
+func (c *WsClient) Close() {
+	c.closed.Store(true)
+	close(c.done)
+	c.mu.Lock()
+	if c.conn != nil {
+		c.conn.Close()
+		c.conn = nil
+	}
+	c.mu.Unlock()
+}
+
+func (c *WsClient) reconnect(ctx context.Context) bool {
+	if c.reconnects >= c.maxReconnects {
+		return false
+	}
+	c.reconnects++
+	time.Sleep(time.Duration(c.reconnects) * c.reconnectDelay)
+	return c.reconnects < c.maxReconnects
+}
 
 type BinanceWS struct {
-	client       *WSClient
-	hub          *WSHub
-	symbols      []string
-	ctx          context.Context
-	cancel       context.CancelFunc
-	onTicker     func(*types.WSTickerPayload)
-	onDepth      func(string, *DepthUpdate)
-	onKline      func(string, *KlinePayload)
-	onTrade      func(*types.WSTradePayload)
+	client   *WsClient
+	hub      interface{ BroadcastToSymbol(string, []byte) }
+	symbols  []string
+	ctx      context.Context
+	cancel   context.CancelFunc
+	onTicker func(*types.WSTickerPayload)
+	onDepth  func(string, *types.DepthUpdatePayload)
+	onKline  func(string, *types.WSCandlePayload)
+	onTrade  func(*types.WSTradePayload)
 }
 
-type KlinePayload struct {
-	Symbol    string  `json:"symbol"`
-	TF        string  `json:"tf"`
-	Time      int64   `json:"t"`
-	Open      float64 `json:"o"`
-	High      float64 `json:"h"`
-	Low       float64 `json:"l"`
-	Close     float64 `json:"c"`
-	Volume    float64 `json:"v"`
-	CloseTime int64   `json:"T"`
-	IsClosed  bool    `json:"x"`
-}
-
-func NewBinanceWS(hub *WSHub) *BinanceWS {
+func NewBinanceWS(hub interface{ BroadcastToSymbol(string, []byte) }) *BinanceWS {
 	return &BinanceWS{hub: hub}
 }
+
+func (b *BinanceWS) SetOnTicker(f func(*types.WSTickerPayload)) { b.onTicker = f }
+func (b *BinanceWS) SetOnDepth(f func(string, *types.DepthUpdatePayload)) { b.onDepth = f }
+func (b *BinanceWS) SetOnKline(f func(string, *types.WSCandlePayload)) { b.onKline = f }
+func (b *BinanceWS) SetOnTrade(f func(*types.WSTradePayload)) { b.onTrade = f }
 
 func (b *BinanceWS) Connect(ctx context.Context, symbols []string) error {
 	b.ctx, b.cancel = context.WithCancel(ctx)
 	b.symbols = symbols
 
-	streams := make([]string, 0)
+	streams := make([]string, 0, len(symbols)*4)
 	for _, s := range symbols {
 		sl := strings.ToLower(s)
 		streams = append(streams,
@@ -62,18 +171,16 @@ func (b *BinanceWS) Connect(ctx context.Context, symbols []string) error {
 	}
 	url := "wss://stream.binance.com:9443/stream?streams=" + strings.Join(streams, "/")
 
-	b.client = NewWSClient(url, 3*time.Second, 10)
-	return b.client.Connect(b.ctx, b.handleMessage, b.handleClose)
+	b.client = NewWsClient(url)
+	return b.client.Connect(ctx, b.handleMessage, b.handleClose)
 }
 
 func (b *BinanceWS) reconnectLoop() {
-	attempt := 0
-	for {
+	for attempt := 1; ; attempt++ {
 		select {
 		case <-b.ctx.Done():
 			return
-		case <-time.After(time.Duration(attempt+1)*3*time.Second):
-			attempt++
+		case <-time.After(time.Duration(attempt) * 3 * time.Second):
 			if attempt > 10 {
 				logger.Error().Msg("ws max reconnects reached")
 				return
@@ -92,70 +199,73 @@ func (b *BinanceWS) reconnectLoop() {
 func (b *BinanceWS) handleClose() {
 	logger.Warn().Msg("ws connection closed, reconnecting")
 	b.cancel()
-	b.reconnectLoop()
+	go b.reconnectLoop()
 }
 
 func (b *BinanceWS) handleMessage(data []byte) {
-	var wrapper StreamPayload
-	if err := json.Unmarshal(data, &wrapper); err != nil {
+	var wrapper struct {
+		Stream string          `json:"stream"`
+		Data   json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(data, &wrapper) != nil {
 		return
 	}
 
-	symbol := extractSymbol(wrapper.Stream)
+	sym := extractSymbol(wrapper.Stream)
 	eventType := extractEventType(wrapper.Stream)
 
 	switch eventType {
 	case "ticker":
-		b.handleTicker(symbol, wrapper.Data)
+		b.handleTicker(sym, wrapper.Data)
 	case "depth20":
-		b.handleDepth(symbol, wrapper.Data)
+		b.handleDepth(sym, wrapper.Data)
 	case "kline_1m":
-		b.handleKline(symbol, wrapper.Data)
+		b.handleKline(sym, wrapper.Data)
 	case "trade":
-		b.handleTrade(symbol, wrapper.Data)
+		b.handleTrade(sym, wrapper.Data)
 	}
 }
 
-func (b *BinanceWS) handleTicker(symbol string, data json.RawMessage) {
-	var t WsTickerPayload
-	if err := json.Unmarshal(data, &t); err != nil {
+func (b *BinanceWS) handleTicker(sym string, data json.RawMessage) {
+	var t types.WsTickerPayload
+	if json.Unmarshal(data, &t) != nil {
 		return
 	}
-	payload := t.toPayload()
+	payload := t.ToPayload()
 
 	if b.onTicker != nil {
 		b.onTicker(payload)
 	}
 
 	msg := types.WSMessage{
-		Type:  types.WSTypeTicker,
-		Symbol: types.Symbol(symbol),
-		Data:  payload,
-		Time:  time.Now().UnixMilli(),
+		Type:   types.WSTypeTicker,
+		Symbol: types.Symbol(sym),
+		Data:   payload,
+		Time:   time.Now().UnixMilli(),
 	}
-	b.hub.BroadcastToSymbol(symbol, mustMarshal(msg))
+	b.broadcast(msg)
 }
 
-func (b *BinanceWS) handleDepth(symbol string, data json.RawMessage) {
-	var du DepthUpdate
-	if err := json.Unmarshal(data, &du); err != nil {
+func (b *BinanceWS) handleDepth(sym string, data json.RawMessage) {
+	var du types.DepthUpdatePayload
+	if json.Unmarshal(data, &du) != nil {
 		return
 	}
 
 	if b.onDepth != nil {
-		b.onDepth(symbol, &du)
+		b.onDepth(sym, &du)
 	}
 
 	bids := make([][]float64, len(du.Bids))
-	for i, b := range du.Bids {
-		bids[i] = []float64{parseF(b[0]), parseF(b[1])}
+	for i, level := range du.Bids {
+		bids[i] = []float64{types.StrToFloat(level[0]), types.StrToFloat(level[1])}
 	}
 	asks := make([][]float64, len(du.Asks))
-	for i, a := range du.Asks {
-		asks[i] = []float64{parseF(a[0]), parseF(a[1])}
+	for i, level := range du.Asks {
+		asks[i] = []float64{types.StrToFloat(level[0]), types.StrToFloat(level[1])}
 	}
 	payload := &types.WSOrderbookPayload{
-		Symbol:     symbol,
+		Symbol:     sym,
 		Bids:       bids,
 		Asks:       asks,
 		LastUpdate: du.FinalUpdateID,
@@ -163,78 +273,77 @@ func (b *BinanceWS) handleDepth(symbol string, data json.RawMessage) {
 	}
 
 	msg := types.WSMessage{
-		Type:  types.WSTypeOrderbook,
-		Symbol: types.Symbol(symbol),
-		Data:  payload,
-		Time:  time.Now().UnixMilli(),
+		Type:   types.WSTypeOrderbook,
+		Symbol: types.Symbol(sym),
+		Data:   payload,
+		Time:   time.Now().UnixMilli(),
 	}
-	b.hub.BroadcastToSymbol(symbol, mustMarshal(msg))
+	b.broadcast(msg)
 }
 
-func (b *BinanceWS) handleKline(symbol string, data json.RawMessage) {
-	var kline struct {
-		Symbol string `json:"s"`
-		Kline  struct {
-			OpenTime  int64   `json:"t"`
-			Open      float64 `json:"o"`
-			High      float64 `json:"h"`
-			Low       float64 `json:"l"`
-			Close     float64 `json:"c"`
-			Volume    float64 `json:"v"`
-			CloseTime int64   `json:"T"`
-			IsClosed  bool    `json:"x"`
+func (b *BinanceWS) handleKline(sym string, data json.RawMessage) {
+	var k struct {
+		K struct {
+			T  int64  `json:"t"`
+			O  string `json:"o"`
+			H  string `json:"h"`
+			L  string `json:"l"`
+			C  string `json:"c"`
+			V  string `json:"v"`
+			T2 int64  `json:"T"`
+			X  bool   `json:"x"`
 		} `json:"k"`
 	}
-	if err := json.Unmarshal(data, &kline); err != nil {
+	if json.Unmarshal(data, &k) != nil {
 		return
 	}
 
 	payload := &types.WSCandlePayload{
-		Symbol:    symbol,
+		Symbol:    sym,
 		TF:        "1m",
-		Time:      kline.Kline.OpenTime,
-		Open:      kline.Kline.Open,
-		High:      kline.Kline.High,
-		Low:       kline.Kline.Low,
-		Close:     kline.Kline.Close,
-		Volume:    kline.Kline.Volume,
-		CloseTime: kline.Kline.CloseTime,
-		IsClosed:  kline.Kline.IsClosed,
+		Time:      k.K.T,
+		Open:      types.StrToFloat(k.K.O),
+		High:      types.StrToFloat(k.K.H),
+		Low:       types.StrToFloat(k.K.L),
+		Close:     types.StrToFloat(k.K.C),
+		Volume:    types.StrToFloat(k.K.V),
+		CloseTime: k.K.T2,
+		IsClosed:  k.K.X,
 	}
 
 	if b.onKline != nil {
-		b.onKline(symbol, payload)
+		b.onKline(sym, payload)
 	}
 
 	msg := types.WSMessage{
-		Type:  types.WSTypeCandle,
-		Symbol: types.Symbol(symbol),
-		Data:  payload,
-		Time:  time.Now().UnixMilli(),
+		Type:   types.WSTypeCandle,
+		Symbol: types.Symbol(sym),
+		Data:   payload,
+		Time:   time.Now().UnixMilli(),
 	}
-	b.hub.BroadcastToSymbol(symbol, mustMarshal(msg))
+	b.broadcast(msg)
 }
 
-func (b *BinanceWS) handleTrade(symbol string, data json.RawMessage) {
+func (b *BinanceWS) handleTrade(sym string, data json.RawMessage) {
 	var t struct {
-		Symbol   string `json:"s"`
-		ID       int64  `json:"t"`
-		Price    string `json:"p"`
-		Qty      string `json:"q"`
-		Time     int64  `json:"T"`
-		IsBuyerMaker bool `json:"m"`
+		Symbol string `json:"s"`
+		ID     int64  `json:"t"`
+		Price  string `json:"p"`
+		Qty    string `json:"q"`
+		Time   int64  `json:"T"`
+		M      bool   `json:"m"`
 	}
-	if err := json.Unmarshal(data, &t); err != nil {
+	if json.Unmarshal(data, &t) != nil {
 		return
 	}
 
 	payload := &types.WSTradePayload{
-		Symbol:      symbol,
-		ID:          t.ID,
-		Price:       parseF(t.Price),
-		Qty:         parseF(t.Qty),
-		Time:        t.Time,
-		IsBuyerMaker: t.IsBuyerMaker,
+		Symbol:       sym,
+		ID:           t.ID,
+		Price:        types.StrToFloat(t.Price),
+		Qty:          types.StrToFloat(t.Qty),
+		Time:         t.Time,
+		IsBuyerMaker: t.M,
 	}
 
 	if b.onTrade != nil {
@@ -242,12 +351,22 @@ func (b *BinanceWS) handleTrade(symbol string, data json.RawMessage) {
 	}
 
 	msg := types.WSMessage{
-		Type:  types.WSTypeTrade,
-		Symbol: types.Symbol(symbol),
-		Data:  payload,
-		Time:  time.Now().UnixMilli(),
+		Type:   types.WSTypeTrade,
+		Symbol: types.Symbol(sym),
+		Data:   payload,
+		Time:   time.Now().UnixMilli(),
 	}
-	b.hub.BroadcastToSymbol(symbol, mustMarshal(msg))
+	b.broadcast(msg)
+}
+
+func (b *BinanceWS) broadcast(msg types.WSMessage) {
+	if b.hub == nil {
+		return
+	}
+	data, _ := json.Marshal(msg)
+	if msg.Symbol != "" {
+		b.hub.BroadcastToSymbol(msg.Symbol.String(), data)
+	}
 }
 
 func extractSymbol(stream string) string {
@@ -261,14 +380,9 @@ func extractSymbol(stream string) string {
 func extractEventType(stream string) string {
 	parts := strings.Split(stream, "@")
 	if len(parts) > 1 {
-		return strings.Join(parts[1:], "_")
+		return parts[1]
 	}
 	return ""
-}
-
-func parseF(s string) float64 {
-	f, _ := strconv.ParseFloat(s, 64)
-	return f
 }
 
 func (b *BinanceWS) Close() {
@@ -281,51 +395,11 @@ func (b *BinanceWS) Close() {
 }
 
 type UserDataWS struct {
-	client    *WSClient
+	client    *WsClient
 	listenKey string
 	ctx       context.Context
 	cancel    context.CancelFunc
-	onOrder   func(*UserOrderEvent)
-	onBalance func([]BalanceUpdate)
-	onTrade   func(*UserTradeEvent)
-}
-
-type UserOrderEvent struct {
-	Symbol        string  `json:"s"`
-	ClientOrderID string  `json:"c"`
-	Side          string  `json:"S"`
-	Type          string  `json:"o"`
-	Status        string  `json:"X"`
-	Qty           float64 `json:"q"`
-	Price         float64 `json:"p"`
-	StopPrice     float64 `json:"P"`
-	ExecutedQty   float64 `json:"l"`
-	AvgPrice      float64 `json:"L"`
-	Commission    float64 `json:"n"`
-	CommissionAsset string `json:"N"`
-	UpdateTime    int64   `json:"u"`
-	IsMaker       bool    `json:"m"`
-}
-
-type UserTradeEvent struct {
-	Symbol        string  `json:"s"`
-	ClientOrderID string  `json:"c"`
-	OrderID       int64   `json:"o"`
-	Side          string  `json:"S"`
-	Price         float64 `json:"p"`
-	Qty           float64 `json:"q"`
-	QuoteQty      float64 `json:"T"`
-	Fee           float64 `json:"n"`
-	FeeAsset      string  `json:"N"`
-	IsMaker       bool    `json:"m"`
-	TradeTime     int64   `json:"T"`
-	TradeID       int64   `json:"t"`
-}
-
-type BalanceUpdate struct {
-	Asset string  `json:"a"`
-	Free  float64 `json:"f"`
-	Locked float64 `json:"l"`
+	onOrder   func(*types.WSOrderPayload)
 }
 
 func NewUserDataWS() *UserDataWS {
@@ -336,29 +410,16 @@ func (u *UserDataWS) Connect(ctx context.Context, listenKey string) error {
 	u.ctx, u.cancel = context.WithCancel(ctx)
 	u.listenKey = listenKey
 	url := "wss://stream.binance.com:9443/stream?listenKey=" + listenKey
-	u.client = NewWSClient(url, 30*time.Second, 3)
-	return u.client.Connect(u.ctx, u.handleMessage, func() {
-		go u.renewAndReconnect(ctx)
-	})
-}
-
-func (u *UserDataWS) renewAndReconnect(ctx context.Context) {
-	ticker := time.NewTicker(55 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			// Renew listen key
-			logger.Debug().Msg("renewing user data stream listen key")
-		}
-	}
+	u.client = NewWsClient(url)
+	return u.client.Connect(ctx, u.handleMessage, nil)
 }
 
 func (u *UserDataWS) handleMessage(data []byte) {
-	var wrapper StreamPayload
-	if err := json.Unmarshal(data, &wrapper); err != nil {
+	var wrapper struct {
+		Stream string          `json:"stream"`
+		Data   json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(data, &wrapper) != nil {
 		return
 	}
 
@@ -369,18 +430,38 @@ func (u *UserDataWS) handleMessage(data []byte) {
 		return
 	}
 
-	switch event.Event {
-	case "executionReport":
-		var e UserOrderEvent
-		if json.Unmarshal(wrapper.Data, &e) == nil && u.onOrder != nil {
-			u.onOrder(&e)
-		}
-	case "outboundAccountPosition":
+	if event.Event == "executionReport" {
 		var e struct {
-			Balances []BalanceUpdate `json:"B"`
+			Symbol   string `json:"s"`
+			OrderID  int64  `json:"i"`
+			ClientID string `json:"c"`
+			Side     string `json:"S"`
+			Type     string `json:"o"`
+			Status   string `json:"X"`
+			Qty      string `json:"q"`
+			Price    string `json:"p"`
+			StopPrc  string `json:"P"`
+			ExecQty  string `json:"l"`
+			AvgPrice string `json:"L"`
+			Time     int64  `json:"T"`
+			UpdateTime int64 `json:"u"`
 		}
-		if json.Unmarshal(wrapper.Data, &e) == nil && u.onBalance != nil {
-			u.onBalance(e.Balances)
+		if json.Unmarshal(wrapper.Data, &e) == nil && u.onOrder != nil {
+			u.onOrder(&types.WSOrderPayload{
+				OrderID:       e.OrderID,
+				ClientOrderID: e.ClientID,
+				Symbol:        e.Symbol,
+				Side:          e.Side,
+				Type:          e.Type,
+				Status:        e.Status,
+				Qty:           types.StrToFloat(e.Qty),
+				Price:         types.StrToFloat(e.Price),
+				StopPrice:     types.StrToFloat(e.StopPrc),
+				ExecutedQty:   types.StrToFloat(e.ExecQty),
+				AvgPrice:      types.StrToFloat(e.AvgPrice),
+				CreateTime:    e.Time,
+				UpdateTime:    e.UpdateTime,
+			})
 		}
 	}
 }
@@ -392,4 +473,9 @@ func (u *UserDataWS) Close() {
 	if u.cancel != nil {
 		u.cancel()
 	}
+}
+
+func init() {
+	_ = strconv.Itoa(0)
+	_ = time.Second
 }

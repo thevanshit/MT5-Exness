@@ -186,11 +186,11 @@ type RiskStatus struct {
 type AccountSyncer struct {
 	client *binance.Client
 	db     *db.DB
-	oms    *OrderManager
+	oms    *OMS
 	risk   *RiskManager
 }
 
-func NewAccountSyncer(client *binance.Client, db *db.DB, oms *OrderManager, risk *RiskManager) *AccountSyncer {
+func NewAccountSyncer(client *binance.Client, db *db.DB, oms *OMS, risk *RiskManager) *AccountSyncer {
 	return &AccountSyncer{
 		client: client,
 		db:     db,

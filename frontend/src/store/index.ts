@@ -7,26 +7,61 @@ interface MarketState {
   candles: Record<string, Record<string, WSCandlePayload[]>>;
   selectedSymbol: string;
   selectedTimeframe: string;
+  setTicker: (ticker: WSTickerPayload) => void;
+  setOrderbook: (ob: WSOrderbookPayload) => void;
+  addCandle: (symbol: string, tf: string, candle: WSCandlePayload) => void;
+  setCandles: (symbol: string, tf: string, candles: WSCandlePayload[]) => void;
+  setSelectedSymbol: (symbol: string) => void;
+  setSelectedTimeframe: (tf: string) => void;
 }
 
-export const useMarketStore = create<MarketState>((set, get) => ({
+interface OrderState {
+  orders: Record<string, unknown>[];
+  positions: Record<string, WSPositionPayload>;
+  recentFills: unknown[];
+  balance: Record<string, { free: number; locked: number }>;
+  addOrder: (order: unknown) => void;
+  updateOrder: (order: unknown) => void;
+  setPosition: (pos: WSPositionPayload) => void;
+  removePosition: (symbol: string) => void;
+  addFill: (fill: unknown) => void;
+  setBalance: (asset: string, data: { free: number; locked: number }) => void;
+}
+
+interface StrategyState {
+  strategies: WSStrategyPayload[];
+  activeSignal: unknown | null;
+  setStrategies: (strategies: WSStrategyPayload[]) => void;
+  addStrategy: (s: WSStrategyPayload) => void;
+  updateStrategy: (s: WSStrategyPayload) => void;
+  removeStrategy: (id: string) => void;
+  setActiveSignal: (signal: unknown) => void;
+}
+
+interface AppState {
+  wsConnected: boolean;
+  activeTab: string;
+  sidebarOpen: boolean;
+  setWsConnected: (connected: boolean) => void;
+  setActiveTab: (tab: string) => void;
+  toggleSidebar: () => void;
+}
+
+export const useMarketStore = create<MarketState>((set) => ({
   tickers: {},
   orderbooks: {},
   candles: {},
   selectedSymbol: 'BTCUSDT',
   selectedTimeframe: '1m',
-
-  setTicker: (ticker: WSTickerPayload) =>
+  setTicker: (ticker) =>
     set(state => ({
       tickers: { ...state.tickers, [ticker.symbol]: ticker },
     })),
-
-  setOrderbook: (ob: WSOrderbookPayload) =>
+  setOrderbook: (ob) =>
     set(state => ({
       orderbooks: { ...state.orderbooks, [ob.symbol]: ob },
     })),
-
-  addCandle: (symbol: string, tf: string, candle: WSCandlePayload) =>
+  addCandle: (symbol, tf, candle) =>
     set(state => {
       const symCandles = state.candles[symbol] || {};
       const tfCandles = symCandles[tf] || [];
@@ -39,102 +74,68 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         updated = [...tfCandles, candle].slice(-2000);
       }
       return {
-        candles: {
-          ...state.candles,
-          [symbol]: { ...symCandles, [tf]: updated },
-        },
+        candles: { ...state.candles, [symbol]: { ...symCandles, [tf]: updated } },
       };
     }),
-
-  setCandles: (symbol: string, tf: string, candles: WSCandlePayload[]) =>
+  setCandles: (symbol, tf, candles) =>
     set(state => ({
-      candles: {
-        ...state.candles,
-        [symbol]: { ...(state.candles[symbol] || {}), [tf]: candles },
-      },
+      candles: { ...state.candles, [symbol]: { ...(state.candles[symbol] || {}), [tf]: candles } },
     })),
-
-  setSelectedSymbol: (symbol: string) => set({ selectedSymbol: symbol }),
-  setSelectedTimeframe: (tf: string) => set({ selectedTimeframe: tf }),
+  setSelectedSymbol: (symbol) => set({ selectedSymbol: symbol }),
+  setSelectedTimeframe: (tf) => set({ selectedTimeframe: tf }),
 }));
-
-interface OrderState {
-  orders: Record<string, unknown>[];
-  positions: Record<string, WSPositionPayload>;
-  recentFills: unknown[];
-  balance: Record<string, { free: number; locked: number }>;
-}
 
 export const useOrderStore = create<OrderState>((set) => ({
   orders: [],
   positions: {},
   recentFills: [],
   balance: {},
-
-  addOrder: (order: unknown) =>
+  addOrder: (order) =>
     set(state => ({ orders: [order, ...state.orders].slice(0, 100) })),
-
-  updateOrder: (order: unknown) =>
+  updateOrder: (order) =>
     set(state => ({
       orders: state.orders.map(o =>
         (o as { clientOrderId?: string }).clientOrderId === (order as { clientOrderId?: string }).clientOrderId
           ? order : o
       ),
     })),
-
-  setPosition: (pos: WSPositionPayload) =>
+  setPosition: (pos) =>
     set(state => ({
       positions: { ...state.positions, [pos.symbol]: pos },
     })),
-
-  removePosition: (symbol: string) =>
+  removePosition: (symbol) =>
     set(state => {
       const { [symbol]: _, ...rest } = state.positions;
       return { positions: rest };
     }),
-
-  addFill: (fill: unknown) =>
+  addFill: (fill) =>
     set(state => ({ recentFills: [fill, ...state.recentFills].slice(0, 50) })),
-
-  setBalance: (asset: string, data: { free: number; locked: number }) =>
+  setBalance: (asset, data) =>
     set(state => ({
       balance: { ...state.balance, [asset]: data },
     })),
 }));
 
-interface StrategyState {
-  strategies: WSStrategyPayload[];
-  activeSignal: unknown | null;
-}
-
 export const useStrategyStore = create<StrategyState>((set) => ({
   strategies: [],
   activeSignal: null,
-
-  setStrategies: (strategies: WSStrategyPayload[]) => set({ strategies }),
-  addStrategy: (s: WSStrategyPayload) =>
+  setStrategies: (strategies) => set({ strategies }),
+  addStrategy: (s) =>
     set(state => ({ strategies: [...state.strategies, s] })),
-  updateStrategy: (s: WSStrategyPayload) =>
+  updateStrategy: (s) =>
     set(state => ({
       strategies: state.strategies.map(str => str.id === s.id ? s : str),
     })),
-  removeStrategy: (id: string) =>
+  removeStrategy: (id) =>
     set(state => ({ strategies: state.strategies.filter(s => s.id !== id) })),
-  setActiveSignal: (signal: unknown) => set({ activeSignal: signal }),
+  setActiveSignal: (signal) => set({ activeSignal: signal }),
 }));
-
-interface AppState {
-  wsConnected: boolean;
-  activeTab: string;
-  sidebarOpen: boolean;
-}
 
 export const useAppStore = create<AppState>((set) => ({
   wsConnected: false,
   activeTab: 'trade',
   sidebarOpen: true,
-
-  setWsConnected: (connected: boolean) => set({ wsConnected: connected }),
-  setActiveTab: (tab: string) => set({ activeTab: tab }),
+  setWsConnected: (connected) => set({ wsConnected: connected }),
+  setActiveTab: (tab) => set({ activeTab: tab }),
   toggleSidebar: () => set(state => ({ sidebarOpen: !state.sidebarOpen })),
 }));

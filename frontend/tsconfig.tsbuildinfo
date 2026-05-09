@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/chart.tsx","./src/components/layout.tsx","./src/components/orderbook.tsx","./src/components/strategypanel.tsx","./src/components/ticker.tsx","./src/components/tradepanel.tsx","./src/hooks/usewebsocket.ts","./src/store/index.ts","./src/types/index.ts","./src/utils/format.ts"],"errors":true,"version":"5.9.3"}

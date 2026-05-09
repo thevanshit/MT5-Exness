@@ -2,6 +2,7 @@ package oms
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,7 +14,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-type OrderManager struct {
+type OMS struct {
 	client    *binance.Client
 	db        *db.DB
 	risk      *RiskManager
@@ -22,25 +23,23 @@ type OrderManager struct {
 	orderCh   chan *OrderRequest
 	done      chan struct{}
 	wg        sync.WaitGroup
-	mu        sync.Mutex
 
 	onOrderUpdate func(*types.WSOrderPayload)
 	onFill        func(*types.Fill)
 }
 
 type OrderRequest struct {
-	ID            string
-	Symbol        types.Symbol
-	Side          types.OrderSide
-	Type          types.OrderType
-	Qty           decimal.Decimal
-	Price         decimal.Decimal
-	StopPrice     decimal.Decimal
-	TimeInForce   types.TimeInForce
-	StrategyID    string
-	TrailingDelta int
-
-	ResultCh chan *OrderResult
+	ID             string
+	Symbol         types.Symbol
+	Side           types.OrderSide
+	Type           types.OrderType
+	Qty            decimal.Decimal
+	Price          decimal.Decimal
+	StopPrice      decimal.Decimal
+	TimeInForce    types.TimeInForce
+	StrategyID     string
+	TrailingDelta  int
+	ResultCh       chan *OrderResult
 }
 
 type OrderResult struct {
@@ -48,56 +47,53 @@ type OrderResult struct {
 	Error error
 }
 
-func NewOrderManager(client *binance.Client, db *db.DB, risk *RiskManager) *OrderManager {
-	return &OrderManager{
+func NewOMS(client *binance.Client, database *db.DB, risk *RiskManager) *OMS {
+	return &OMS{
 		client:  client,
-		db:      db,
+		db:      database,
 		risk:    risk,
 		orderCh: make(chan *OrderRequest, 1000),
 		done:    make(chan struct{}),
 	}
 }
 
-func (om *OrderManager) Start() {
-	om.wg.Add(1)
-	go om.run()
+func (o *OMS) Start() {
+	o.wg.Add(1)
+	go o.run()
 	logger.Info().Msg("oms started")
 }
 
-func (om *OrderManager) run() {
-	defer om.wg.Done()
+func (o *OMS) run() {
+	defer o.wg.Done()
 	for {
 		select {
-		case <-om.done:
+		case <-o.done:
 			for {
 				select {
-				case req := <-om.orderCh:
-					om.executeOrder(req)
+				case req := <-o.orderCh:
+					o.executeOrder(req)
 				default:
 					return
 				}
 			}
-		case req := <-om.orderCh:
-			om.executeOrder(req)
+		case req := <-o.orderCh:
+			o.executeOrder(req)
 		}
 	}
 }
 
-func (om *OrderManager) executeOrder(req *OrderRequest) {
-	if om.risk != nil {
-		if err := om.risk.CheckOrder(req); err != nil {
+func (o *OMS) executeOrder(req *OrderRequest) {
+	if o.risk != nil {
+		if err := o.risk.CheckOrder(req); err != nil {
 			req.ResultCh <- &OrderResult{Error: err}
 			return
 		}
 	}
 
-	side := string(req.Side)
-	orderType := string(req.Type)
-
 	params := binance.NewOrderParams{
 		Symbol:      req.Symbol.String(),
-		Side:        side,
-		Type:        orderType,
+		Side:        string(req.Side),
+		Type:        string(req.Type),
 		Quantity:    req.Qty.String(),
 		Price:       req.Price.String(),
 		StopPrice:   req.StopPrice.String(),
@@ -109,40 +105,42 @@ func (om *OrderManager) executeOrder(req *OrderRequest) {
 		params.TrailingDelta = req.TrailingDelta
 	}
 
-	resp, err := om.client.NewOrder(params)
+	resp, err := o.client.NewOrder(params)
 	if err != nil {
 		logger.Error().Err(err).Str("symbol", req.Symbol.String()).Msg("order failed")
-		om.saveOrderError(req, err.Error())
+		o.saveOrderError(req, err.Error())
 		req.ResultCh <- &OrderResult{Error: err}
 		return
 	}
 
-	order := om.respToOrder(resp, req)
-	om.orders.Store(req.ID, order)
+	order := o.respToOrder(resp, req)
+	o.orders.Store(req.ID, order)
 
 	go func() {
-		if err := om.db.UpsertOrder(context.Background(), order); err != nil {
-			logger.Error().Err(err).Msg("failed to persist order")
+		if o.db != nil {
+			if err := o.db.UpsertOrder(context.Background(), order); err != nil {
+				logger.Error().Err(err).Msg("failed to persist order")
+			}
 		}
 	}()
 
 	req.ResultCh <- &OrderResult{Order: order}
 	logger.Info().
 		Str("symbol", order.Symbol.String()).
-		Str("side", order.Side.String()).
-		Str("type", order.Type.String()).
+		Str("side", string(order.Side)).
+		Str("type", string(order.Type)).
 		Msg("order placed")
 }
 
-func (om *OrderManager) respToOrder(r *binance.OrderResp, req *OrderRequest) *types.Order {
+func (o *OMS) respToOrder(r *binance.OrderResp, req *OrderRequest) *types.Order {
 	price, _ := decimal.NewFromString(r.Price)
 	sp, _ := decimal.NewFromString(r.StopPrice)
 	qty, _ := decimal.NewFromString(r.Qty)
 	eq, _ := decimal.NewFromString(r.Qty)
 	ap, _ := decimal.NewFromString(r.AvgPrice)
 	return &types.Order{
-		ClientOrderID: r.ClientOrderID,
-		ExchangeOrderID: string(rune(r.OrderID)),
+		ClientOrderID:   r.ClientOrderID,
+		ExchangeOrderID: fmt.Sprintf("%d", r.OrderID),
 		Symbol:        req.Symbol,
 		Side:          req.Side,
 		Type:          req.Type,
@@ -153,11 +151,11 @@ func (om *OrderManager) respToOrder(r *binance.OrderResp, req *OrderRequest) *ty
 		ExecutedQty:   eq,
 		AvgPrice:      ap,
 		TimeInForce:   req.TimeInForce,
-		StrategyID:    req.StrategyID,
+		StrategyID:   req.StrategyID,
 	}
 }
 
-func (om *OrderManager) saveOrderError(req *OrderRequest, errMsg string) {
+func (o *OMS) saveOrderError(req *OrderRequest, errMsg string) {
 	order := &types.Order{
 		ClientOrderID: req.ID,
 		Symbol:        req.Symbol,
@@ -167,20 +165,22 @@ func (om *OrderManager) saveOrderError(req *OrderRequest, errMsg string) {
 		Qty:           req.Qty,
 		StrategyID:    req.StrategyID,
 	}
-	om.orders.Store(req.ID, order)
+	o.orders.Store(req.ID, order)
 	go func() {
-		om.db.UpsertOrder(context.Background(), order)
+		if o.db != nil {
+			o.db.UpsertOrder(context.Background(), order)
+		}
 	}()
 }
 
-func (om *OrderManager) SubmitOrder(ctx context.Context, req *OrderRequest) *OrderResult {
+func (o *OMS) SubmitOrder(ctx context.Context, req *OrderRequest) *OrderResult {
 	if req.ID == "" {
 		req.ID = binance.GenerateClientOrderID("ord")
 	}
 	req.ResultCh = make(chan *OrderResult, 1)
 
 	select {
-	case om.orderCh <- req:
+	case o.orderCh <- req:
 		select {
 		case result := <-req.ResultCh:
 			return result
@@ -194,7 +194,7 @@ func (om *OrderManager) SubmitOrder(ctx context.Context, req *OrderRequest) *Ord
 	}
 }
 
-func (om *OrderManager) PlaceMarket(symbol types.Symbol, side types.OrderSide, qty decimal.Decimal, strategyID string) *types.Order {
+func (o *OMS) PlaceMarket(symbol types.Symbol, side types.OrderSide, qty decimal.Decimal, strategyID string) *types.Order {
 	req := &OrderRequest{
 		ID:         binance.GenerateClientOrderID("mkt"),
 		Symbol:     symbol,
@@ -203,14 +203,14 @@ func (om *OrderManager) PlaceMarket(symbol types.Symbol, side types.OrderSide, q
 		Qty:        qty,
 		StrategyID: strategyID,
 	}
-	result := om.SubmitOrder(context.Background(), req)
+	result := o.SubmitOrder(context.Background(), req)
 	if result.Error != nil {
 		return nil
 	}
 	return result.Order
 }
 
-func (om *OrderManager) PlaceLimit(symbol types.Symbol, side types.OrderSide, qty, price decimal.Decimal, strategyID string) *types.Order {
+func (o *OMS) PlaceLimit(symbol types.Symbol, side types.OrderSide, qty, price decimal.Decimal, strategyID string) *types.Order {
 	req := &OrderRequest{
 		ID:         binance.GenerateClientOrderID("lmt"),
 		Symbol:     symbol,
@@ -221,14 +221,14 @@ func (om *OrderManager) PlaceLimit(symbol types.Symbol, side types.OrderSide, qt
 		TimeInForce: types.TimeInForceGTC,
 		StrategyID: strategyID,
 	}
-	result := om.SubmitOrder(context.Background(), req)
+	result := o.SubmitOrder(context.Background(), req)
 	if result.Error != nil {
 		return nil
 	}
 	return result.Order
 }
 
-func (om *OrderManager) PlaceStopLoss(symbol types.Symbol, side types.OrderSide, qty, stopPrice decimal.Decimal, strategyID string) *types.Order {
+func (o *OMS) PlaceStopLoss(symbol types.Symbol, side types.OrderSide, qty, stopPrice decimal.Decimal, strategyID string) *types.Order {
 	req := &OrderRequest{
 		ID:         binance.GenerateClientOrderID("sl"),
 		Symbol:     symbol,
@@ -238,14 +238,14 @@ func (om *OrderManager) PlaceStopLoss(symbol types.Symbol, side types.OrderSide,
 		StopPrice:  stopPrice,
 		StrategyID: strategyID,
 	}
-	result := om.SubmitOrder(context.Background(), req)
+	result := o.SubmitOrder(context.Background(), req)
 	if result.Error != nil {
 		return nil
 	}
 	return result.Order
 }
 
-func (om *OrderManager) PlaceTrailingStop(symbol types.Symbol, side types.OrderSide, qty, triggerPrice decimal.Decimal, trailingBips int, strategyID string) *types.Order {
+func (o *OMS) PlaceTrailingStop(symbol types.Symbol, side types.OrderSide, qty, triggerPrice decimal.Decimal, trailingBips int, strategyID string) *types.Order {
 	req := &OrderRequest{
 		ID:            binance.GenerateClientOrderID("ts"),
 		Symbol:        symbol,
@@ -256,69 +256,67 @@ func (om *OrderManager) PlaceTrailingStop(symbol types.Symbol, side types.OrderS
 		TrailingDelta: trailingBips,
 		StrategyID:    strategyID,
 	}
-	result := om.SubmitOrder(context.Background(), req)
+	result := o.SubmitOrder(context.Background(), req)
 	if result.Error != nil {
 		return nil
 	}
 	return result.Order
 }
 
-func (om *OrderManager) PlaceOCO(symbol types.Symbol, side types.OrderSide, qty decimal.Decimal, abovePrice, aboveStop, belowPrice, belowStop float64, strategyID string) ([]*types.Order, error) {
+func (o *OMS) PlaceOCO(symbol types.Symbol, side types.OrderSide, qty decimal.Decimal, abovePrice, aboveStop, belowPrice, belowStop float64, strategyID string) ([]*types.Order, error) {
 	clientID := binance.GenerateClientOrderID("oco")
-	aboveType := "TAKE_PROFIT_LIMIT"
-	belowType := "STOP_LOSS_LIMIT"
 
 	params := &binance.OCOParams{
 		Symbol:        symbol.String(),
 		Side:          string(side),
 		Quantity:      qty.String(),
 		ClientOrderID: clientID,
-		AboveType:    aboveType,
-		AbovePrice:   formatF(abovePrice),
-		AboveStopPrice: formatF(aboveStop),
-		BelowType:    belowType,
-		BelowPrice:   formatF(belowPrice),
-		BelowStopPrice: formatF(belowStop),
+		AboveType:     "TAKE_PROFIT_LIMIT",
+		AbovePrice:    decimal.NewFromFloat(abovePrice).String(),
+		AboveStopPrice: decimal.NewFromFloat(aboveStop).String(),
+		BelowType:     "STOP_LOSS_LIMIT",
+		BelowPrice:    decimal.NewFromFloat(belowPrice).String(),
+		BelowStopPrice: decimal.NewFromFloat(belowStop).String(),
 		TimeInForce:   "GTC",
-		RecvWindow:   5000,
+		RecvWindow:    5000,
 	}
 
-	resp, err := om.client.NewOCO(params)
+	resp, err := o.client.NewOCO(params)
 	if err != nil {
 		return nil, err
 	}
 
 	orders := make([]*types.Order, len(resp.Orders))
-	for i, o := range resp.Orders {
+	for i, ox := range resp.Orders {
 		orders[i] = &types.Order{
-			OrderID:       o.OrderID,
-			ClientOrderID: o.ClientOrderID,
+			OrderID:       ox.OrderID,
+			ClientOrderID: ox.ClientOrderID,
 			Symbol:        symbol,
 			Side:          side,
-			Type:          types.OrderType(o.Type),
+			Type:          types.OrderType(ox.Type),
 			Status:        types.OrderStatusNew,
 			Qty:           qty,
 		}
-		om.orders.Store(o.ClientOrderID, orders[i])
+		o.orders.Store(ox.ClientOrderID, orders[i])
 	}
 
 	return orders, nil
 }
 
-func (om *OrderManager) PlaceTWAP(symbol string, side string, quantity float64, duration int, limitPrice string) error {
-	_, err := om.client.NewTWAP(symbol, side, quantity, duration, limitPrice)
+func (o *OMS) PlaceTWAP(symbol, side string, quantity float64, duration int, limitPrice string) error {
+	_, err := o.client.NewTWAP(symbol, side, quantity, duration, limitPrice)
 	return err
 }
 
-func (om *OrderManager) CancelOrder(symbol, clientOrderID string) error {
-	return om.client.CancelOrder(symbol, clientOrderID, 5000)
+func (o *OMS) CancelOrder(symbol, clientOrderID string) error {
+	return o.client.CancelOrder(symbol, clientOrderID, 5000)
 }
 
-func (om *OrderManager) GetOrder(symbol, clientOrderID string) (*types.Order, error) {
-	if o, ok := om.orders.Load(clientOrderID); ok {
-		return o.(*types.Order), nil
+func (o *OMS) GetOrder(symbol, clientOrderID string) (*types.Order, error) {
+	if ord, ok := o.orders.Load(clientOrderID); ok {
+		return ord.(*types.Order), nil
 	}
-	resp, err := om.client.GetOrder(symbol, clientOrderID)
+	resp, err := o.client.GetOrder(symbol, clientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -328,34 +326,37 @@ func (om *OrderManager) GetOrder(symbol, clientOrderID string) (*types.Order, er
 	sp, _ := decimal.NewFromString(resp.StopPrice)
 	p, _ := decimal.NewFromString(resp.Price)
 	return &types.Order{
-		OrderID:       resp.OrderID,
-		ClientOrderID: resp.ClientOrderID,
-		Symbol:        types.Symbol(resp.Symbol),
-		Side:          types.OrderSide(resp.Side),
-		Type:          types.OrderType(resp.Type),
-		Status:        types.OrderStatus(resp.Status),
-		Qty:           qty,
-		ExecutedQty:   eq,
-		AvgPrice:      ap,
-		StopPrice:     sp,
-		Price:         p,
+		OrderID:        resp.OrderID,
+		ClientOrderID:  resp.ClientOrderID,
+		Symbol:         types.Symbol(resp.Symbol),
+		Side:           types.OrderSide(resp.Side),
+		Type:           types.OrderType(resp.Type),
+		Status:         types.OrderStatus(resp.Status),
+		Qty:            qty,
+		ExecutedQty:    eq,
+		AvgPrice:       ap,
+		StopPrice:      sp,
+		Price:          p,
 	}, nil
 }
 
-func (om *OrderManager) Reconcile(ctx context.Context) error {
-	exchangeOrders, err := om.client.GetOpenOrders()
+func (o *OMS) Reconcile(ctx context.Context) error {
+	if o.db == nil {
+		return nil
+	}
+	exchangeOrders, err := o.client.GetOpenOrders()
 	if err != nil {
 		return err
 	}
 
-	localOrders, err := om.db.GetOpenOrders(ctx)
+	localOrders, err := o.db.GetOpenOrders(ctx)
 	if err != nil {
 		return err
 	}
 
 	localMap := make(map[string]bool)
-	for _, o := range localOrders {
-		localMap[o.ClientOrderID] = true
+	for _, ord := range localOrders {
+		localMap[ord.ClientOrderID] = true
 	}
 
 	for _, eo := range exchangeOrders {
@@ -365,30 +366,26 @@ func (om *OrderManager) Reconcile(ctx context.Context) error {
 			qty, _ := decimal.NewFromString(eo.Qty)
 			eq, _ := decimal.NewFromString(eo.Qty)
 			order := &types.Order{
-				ClientOrderID: eo.ClientOrderID,
-				ExchangeOrderID: string(rune(eo.OrderID)),
-				Symbol:        types.Symbol(eo.Symbol),
-				Side:          types.OrderSide(eo.Side),
-				Type:          types.OrderType(eo.Type),
-				Status:        types.OrderStatus(eo.Status),
-				Price:         price,
-				Qty:           qty,
-				ExecutedQty:   eq,
+				ClientOrderID:   eo.ClientOrderID,
+				ExchangeOrderID:  fmt.Sprintf("%d", eo.OrderID),
+				Symbol:         types.Symbol(eo.Symbol),
+				Side:           types.OrderSide(eo.Side),
+				Type:           types.OrderType(eo.Type),
+				Status:         types.OrderStatus(eo.Status),
+				Price:          price,
+				Qty:            qty,
+				ExecutedQty:    eq,
 			}
-			om.orders.Store(eo.ClientOrderID, order)
-			om.db.UpsertOrder(ctx, order)
+			o.orders.Store(eo.ClientOrderID, order)
+			o.db.UpsertOrder(ctx, order)
 		}
 	}
 
 	return nil
 }
 
-func (om *OrderManager) Stop() {
-	close(om.done)
-	om.wg.Wait()
+func (o *OMS) Stop() {
+	close(o.done)
+	o.wg.Wait()
 	logger.Info().Msg("oms stopped")
-}
-
-func formatF(f float64) string {
-	return decimal.NewFromFloat(f).StringFixed(8)
 }

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/mt5-exness/backend/internal/binance"
 	"github.com/mt5-exness/backend/internal/config"
 	"github.com/mt5-exness/backend/internal/db"
+	"github.com/mt5-exness/backend/internal/httpapi"
 	"github.com/mt5-exness/backend/internal/logger"
 	"github.com/mt5-exness/backend/internal/market"
 	"github.com/mt5-exness/backend/internal/orderbook"
@@ -27,13 +27,15 @@ type App struct {
 	config     *config.Config
 	db         *db.DB
 	wsServer   *websocket.Server
+	apiServer  *httpapi.Server
 	wsClient   *binance.BinanceWS
 	userDataWS *binance.UserDataWS
-	oms        *oms.OrderManager
+	oms        *oms.OMS
 	risk       *oms.RiskManager
 	engine     *algo.Engine
 	marketMgr  *market.MultiMarketManager
 	cancelFn   context.CancelFunc
+	server     *http.Server
 }
 
 func main() {
@@ -46,7 +48,7 @@ func main() {
 		cfg = &config.Config{
 			Server:  config.ServerConfig{Host: "0.0.0.0", Port: 8080},
 			Binance: config.BinanceConfig{Testnet: true},
-			Market:  config.MarketConfig{Symbols: []string{"BTCUSDT", "ETHUSDT"}, OrderbookDepth: 100, Timeframes: []string{"1m", "5m", "1h", "1d"}},
+			Market:  config.MarketConfig{Symbols: []string{"BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"}, OrderbookDepth: 100, Timeframes: []string{"1m", "5m", "1h", "1d"}},
 			Algo:    config.AlgoConfig{MaxStrategies: 10},
 			Logging: config.LoggingConfig{Level: "info", Format: "text"},
 		}
@@ -58,7 +60,7 @@ func main() {
 		logger.Fatal().Err(err).Msg("app init failed")
 	}
 
-	app.start(context.Background())
+	app.start()
 	app.waitShutdown()
 }
 
@@ -106,22 +108,18 @@ func (a *App) init(ctx context.Context) error {
 		decimal.NewFromFloat(500),
 	)
 
-	a.oms = oms.NewOrderManager(client, a.db, a.risk)
+	a.oms = oms.NewOMS(client, a.db, a.risk)
 	a.oms.Start()
 
 	wsAddr := fmt.Sprintf("%s:%d", a.config.Server.Host, a.config.Server.Port)
 	a.wsServer = websocket.NewServer(wsAddr)
 
-	hub := websocket.NewHub()
-	a.wsServer = &websocket.Server{
-		Hub_: hub,
-		Addr: wsAddr,
-	}
+	hub := a.wsServer.Hub()
 
-	wsHub := hub
-	bnWS := binance.NewBinanceWS(wsHub)
+	bnWS := binance.NewBinanceWS(hub)
 	bnWS.SetOnTicker(func(payload *types.WSTickerPayload) {
-		a.marketMgr.UpdateTicker(payload)
+		ticker := payload.ToTicker()
+		a.marketMgr.UpdateTicker(&ticker)
 	})
 
 	bnWS.SetOnDepth(func(symbol string, du *types.DepthUpdatePayload) {
@@ -137,11 +135,40 @@ func (a *App) init(ctx context.Context) error {
 		}
 	})
 
+	bnWS.SetOnKline(func(symbol string, candle *types.WSCandlePayload) {
+		// update market data
+	})
+
+	// Connect user data stream if authenticated
+	if client != nil && apiKey != "" {
+		lk, err := client.StartUserStream()
+		if err == nil {
+			userWS := binance.NewUserDataWS()
+			userWS.SetOnOrder(func(order *types.WSOrderPayload) {
+				a.oms.OnOrderUpdate(order)
+			})
+			userWS.SetOnBalance(func(asset, free, locked string) {
+				a.risk.UpdateBalance(asset,
+					decimal.RequireFromString(free),
+					decimal.RequireFromString(locked),
+				)
+			})
+			if err := userWS.Connect(ctx, lk); err == nil {
+				a.userDataWS = userWS
+				logger.Info().Msg("user data stream connected")
+			}
+		}
+	}
+
 	if err := bnWS.Connect(ctx, a.config.Market.Symbols); err != nil {
 		logger.Error().Err(err).Msg("binance ws connection failed")
 	}
 
 	a.wsClient = bnWS
+
+	a.engine = algo.NewEngine()
+
+	a.apiServer = httpapi.New(a.oms, a.engine, a.db, client)
 
 	if client != nil && apiKey != "" {
 		acct, err := client.GetAccount()
@@ -157,13 +184,38 @@ func (a *App) init(ctx context.Context) error {
 		}
 	}
 
-	a.engine = algo.NewEngine()
-
 	return nil
 }
 
-func (a *App) start(ctx context.Context) {
-	a.wsServer.Start()
+func (a *App) start() {
+	go a.wsServer.Start()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", a.wsServer.HandleWS)
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	distPath := "../frontend/dist"
+	if _, err := os.Stat(distPath); err == nil {
+		mux.Handle("/", http.StripPrefix("/", http.FileServer(http.Dir(distPath))))
+		logger.Info().Msg("serving frontend from " + distPath)
+	} else {
+		logger.Warn().Msg("frontend dist not found, API only")
+	}
+
+	mux.Handle("/api/", http.StripPrefix("/api", a.apiServer))
+
+	wsAddr := fmt.Sprintf("%s:%d", a.config.Server.Host, a.config.Server.Port)
+	a.server = &http.Server{Addr: wsAddr, Handler: mux}
+	go func() {
+		logger.Info().Str("addr", wsAddr).Msg("http server starting")
+		if err := a.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Fatal().Err(err).Msg("http server failed")
+		}
+	}()
+
 	logger.Info().Msg("all services started")
 }
 
@@ -173,7 +225,7 @@ func (a *App) waitShutdown() {
 	<-quit
 	logger.Info().Msg("shutting down...")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	_, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	if a.cancelFn != nil {
@@ -181,6 +233,9 @@ func (a *App) waitShutdown() {
 	}
 	if a.wsClient != nil {
 		a.wsClient.Close()
+	}
+	if a.userDataWS != nil {
+		a.userDataWS.Close()
 	}
 	if a.oms != nil {
 		a.oms.Stop()
@@ -193,12 +248,3 @@ func (a *App) waitShutdown() {
 	}
 	logger.Info().Msg("shutdown complete")
 }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-type Symbol string

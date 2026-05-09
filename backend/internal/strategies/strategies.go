@@ -12,16 +12,41 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+type BaseStrategy struct {
+	ID        string
+	Name      string
+	Symbol    types.Symbol
+	status    atomic.Value
+	params    map[string]float64
+	CreatedAt time.Time
+}
+
+func NewBaseStrategy(id, name, symbol string, params map[string]float64) *BaseStrategy {
+	return &BaseStrategy{
+		ID:        id,
+		Name:      name,
+		Symbol:    types.Symbol(symbol),
+		params:    params,
+		CreatedAt: time.Now(),
+	}
+}
+
+func (b *BaseStrategy) SetStatus(s types.StrategyStatus) { b.status.Store(s) }
+func (b *BaseStrategy) GetStatus() types.StrategyStatus { return b.status.Load().(types.StrategyStatus) }
+func (b *BaseStrategy) Params() map[string]float64       { return b.params }
+
+func (b *BaseStrategy) GetParams() map[string]float64 { return b.params }
+
 type GridStrategy struct {
-	*algo.BaseStrategy
-	gridLevels int
-	gridSpacing float64
-	buyQty     decimal.Decimal
-	orders     map[string]*types.Order
-	mu         sync.RWMutex
-	ctx        context.Context
-	cancel     context.CancelFunc
-	paused     atomic.Bool
+	Base        *BaseStrategy
+	GridLevels  int
+	GridSpacing float64
+	BuyQty      decimal.Decimal
+	Orders      map[string]*types.Order
+	mu          sync.RWMutex
+	ctx         context.Context
+	cancel      context.CancelFunc
+	paused      atomic.Bool
 }
 
 func NewGridStrategy(id, name, symbol string, params map[string]float64) *GridStrategy {
@@ -38,28 +63,28 @@ func NewGridStrategy(id, name, symbol string, params map[string]float64) *GridSt
 		qty = decimal.NewFromFloat(0.001)
 	}
 
-	base := &algo.BaseStrategy{
-		ID:        id,
-		Name:      name,
-		Symbol:    types.Symbol(symbol),
-		params:    params,
-		createdAt: time.Now(),
-	}
+	base := NewBaseStrategy(id, name, symbol, params)
 	base.SetStatus(types.StrategyStatusStopped)
 
 	return &GridStrategy{
-		BaseStrategy: base,
-		gridLevels:  levels,
-		gridSpacing: spacing,
-		buyQty:      qty,
-		orders:      make(map[string]*types.Order),
+		Base:        base,
+		GridLevels:  levels,
+		GridSpacing: spacing,
+		BuyQty:      qty,
+		Orders:      make(map[string]*types.Order),
 	}
 }
 
+func (g *GridStrategy) GetID() string             { return g.Base.ID }
+func (g *GridStrategy) GetName() string           { return g.Base.Name }
+func (g *GridStrategy) GetSymbol() types.Symbol   { return g.Base.Symbol }
+func (g *GridStrategy) GetStatus() types.StrategyStatus { return g.Base.GetStatus() }
+func (g *GridStrategy) GetParams() map[string]float64 { return g.Base.Params() }
+
 func (g *GridStrategy) Run(ctx context.Context, executor algo.SignalExecutor) error {
 	g.ctx, g.cancel = context.WithCancel(ctx)
-	g.SetStatus(types.StrategyStatusRunning)
-	logger.Info().Str("strategy", g.ID).Msg("grid strategy running")
+	g.Base.SetStatus(types.StrategyStatusRunning)
+	logger.Info().Str("strategy", g.Base.ID).Msg("grid strategy running")
 
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -67,7 +92,7 @@ func (g *GridStrategy) Run(ctx context.Context, executor algo.SignalExecutor) er
 	for {
 		select {
 		case <-g.ctx.Done():
-			g.SetStatus(types.StrategyStatusStopped)
+			g.Base.SetStatus(types.StrategyStatusStopped)
 			return nil
 		case <-ticker.C:
 			if g.paused.Load() {
@@ -79,34 +104,32 @@ func (g *GridStrategy) Run(ctx context.Context, executor algo.SignalExecutor) er
 
 func (g *GridStrategy) Stop() error {
 	g.cancel()
-	g.SetStatus(types.StrategyStatusStopped)
-	logger.Info().Str("strategy", g.ID).Msg("grid strategy stopped")
+	g.Base.SetStatus(types.StrategyStatusStopped)
+	logger.Info().Str("strategy", g.Base.ID).Msg("grid strategy stopped")
 	return nil
 }
 
 func (g *GridStrategy) Pause() error {
 	g.paused.Store(true)
-	g.SetStatus(types.StrategyStatusPaused)
-	logger.Info().Str("strategy", g.ID).Msg("grid strategy paused")
+	g.Base.SetStatus(types.StrategyStatusPaused)
+	logger.Info().Str("strategy", g.Base.ID).Msg("grid strategy paused")
 	return nil
 }
 
 func (g *GridStrategy) Resume() error {
 	g.paused.Store(false)
-	g.SetStatus(types.StrategyStatusRunning)
-	logger.Info().Str("strategy", g.ID).Msg("grid strategy resumed")
+	g.Base.SetStatus(types.StrategyStatusRunning)
+	logger.Info().Str("strategy", g.Base.ID).Msg("grid strategy resumed")
 	return nil
 }
 
-func (g *GridStrategy) SetStatus(s types.StrategyStatus) { g.BaseStrategy.SetStatus(s) }
-
 type DCAStrategy struct {
-	*algo.BaseStrategy
-	interval     time.Duration
-	amount       decimal.Decimal
-	ctx          context.Context
-	cancel       context.CancelFunc
-	paused       atomic.Bool
+	Base     *BaseStrategy
+	Interval time.Duration
+	Amount   decimal.Decimal
+	ctx      context.Context
+	cancel   context.CancelFunc
+	paused   atomic.Bool
 }
 
 func NewDCAStrategy(id, name, symbol string, params map[string]float64) *DCAStrategy {
@@ -119,34 +142,34 @@ func NewDCAStrategy(id, name, symbol string, params map[string]float64) *DCAStra
 		amount = decimal.NewFromFloat(10)
 	}
 
-	base := &algo.BaseStrategy{
-		ID:        id,
-		Name:      name,
-		Symbol:    types.Symbol(symbol),
-		params:    params,
-		createdAt: time.Now(),
-	}
+	base := NewBaseStrategy(id, name, symbol, params)
 	base.SetStatus(types.StrategyStatusStopped)
 
 	return &DCAStrategy{
-		BaseStrategy: base,
-		interval:    time.Duration(intervalSec) * time.Second,
-		amount:      amount,
+		Base:     base,
+		Interval: time.Duration(intervalSec) * time.Second,
+		Amount:   amount,
 	}
 }
 
+func (d *DCAStrategy) GetID() string             { return d.Base.ID }
+func (d *DCAStrategy) GetName() string           { return d.Base.Name }
+func (d *DCAStrategy) GetSymbol() types.Symbol   { return d.Base.Symbol }
+func (d *DCAStrategy) GetStatus() types.StrategyStatus { return d.Base.GetStatus() }
+func (d *DCAStrategy) GetParams() map[string]float64 { return d.Base.Params() }
+
 func (d *DCAStrategy) Run(ctx context.Context, executor algo.SignalExecutor) error {
 	d.ctx, d.cancel = context.WithCancel(ctx)
-	d.SetStatus(types.StrategyStatusRunning)
-	logger.Info().Str("strategy", d.ID).Msg("dca strategy running")
+	d.Base.SetStatus(types.StrategyStatusRunning)
+	logger.Info().Str("strategy", d.Base.ID).Msg("dca strategy running")
 
-	ticker := time.NewTicker(d.interval)
+	ticker := time.NewTicker(d.Interval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-d.ctx.Done():
-			d.SetStatus(types.StrategyStatusStopped)
+			d.Base.SetStatus(types.StrategyStatusStopped)
 			return nil
 		case <-ticker.C:
 			if d.paused.Load() {
@@ -158,30 +181,28 @@ func (d *DCAStrategy) Run(ctx context.Context, executor algo.SignalExecutor) err
 
 func (d *DCAStrategy) Stop() error {
 	d.cancel()
-	d.SetStatus(types.StrategyStatusStopped)
+	d.Base.SetStatus(types.StrategyStatusStopped)
 	return nil
 }
 
 func (d *DCAStrategy) Pause() error {
 	d.paused.Store(true)
-	d.SetStatus(types.StrategyStatusPaused)
+	d.Base.SetStatus(types.StrategyStatusPaused)
 	return nil
 }
 
 func (d *DCAStrategy) Resume() error {
 	d.paused.Store(false)
-	d.SetStatus(types.StrategyStatusRunning)
+	d.Base.SetStatus(types.StrategyStatusRunning)
 	return nil
 }
 
-func (d *DCAStrategy) SetStatus(s types.StrategyStatus) { d.BaseStrategy.SetStatus(s) }
-
 type MomentumStrategy struct {
-	*algo.BaseStrategy
-	entryRSI float64
-	exitRSI  float64
-	period   int
-	amount   decimal.Decimal
+	Base     *BaseStrategy
+	EntryRSI float64
+	ExitRSI  float64
+	Period   int
+	Amount   decimal.Decimal
 	ctx      context.Context
 	cancel   context.CancelFunc
 	paused   atomic.Bool
@@ -205,28 +226,28 @@ func NewMomentumStrategy(id, name, symbol string, params map[string]float64) *Mo
 		amount = decimal.NewFromFloat(0.01)
 	}
 
-	base := &algo.BaseStrategy{
-		ID:        id,
-		Name:      name,
-		Symbol:    types.Symbol(symbol),
-		params:    params,
-		createdAt: time.Now(),
-	}
+	base := NewBaseStrategy(id, name, symbol, params)
 	base.SetStatus(types.StrategyStatusStopped)
 
 	return &MomentumStrategy{
-		BaseStrategy: base,
-		entryRSI:    entryRSI,
-		exitRSI:     exitRSI,
-		period:      period,
-		amount:      amount,
+		Base:     base,
+		EntryRSI: entryRSI,
+		ExitRSI:  exitRSI,
+		Period:   period,
+		Amount:   amount,
 	}
 }
 
+func (m *MomentumStrategy) GetID() string             { return m.Base.ID }
+func (m *MomentumStrategy) GetName() string           { return m.Base.Name }
+func (m *MomentumStrategy) GetSymbol() types.Symbol   { return m.Base.Symbol }
+func (m *MomentumStrategy) GetStatus() types.StrategyStatus { return m.Base.GetStatus() }
+func (m *MomentumStrategy) GetParams() map[string]float64 { return m.Base.Params() }
+
 func (m *MomentumStrategy) Run(ctx context.Context, executor algo.SignalExecutor) error {
 	m.ctx, m.cancel = context.WithCancel(ctx)
-	m.SetStatus(types.StrategyStatusRunning)
-	logger.Info().Str("strategy", m.ID).Msg("momentum strategy running")
+	m.Base.SetStatus(types.StrategyStatusRunning)
+	logger.Info().Str("strategy", m.Base.ID).Msg("momentum strategy running")
 
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -234,7 +255,7 @@ func (m *MomentumStrategy) Run(ctx context.Context, executor algo.SignalExecutor
 	for {
 		select {
 		case <-m.ctx.Done():
-			m.SetStatus(types.StrategyStatusStopped)
+			m.Base.SetStatus(types.StrategyStatusStopped)
 			return nil
 		case <-ticker.C:
 			if m.paused.Load() {
@@ -246,23 +267,21 @@ func (m *MomentumStrategy) Run(ctx context.Context, executor algo.SignalExecutor
 
 func (m *MomentumStrategy) Stop() error {
 	m.cancel()
-	m.SetStatus(types.StrategyStatusStopped)
+	m.Base.SetStatus(types.StrategyStatusStopped)
 	return nil
 }
 
 func (m *MomentumStrategy) Pause() error {
 	m.paused.Store(true)
-	m.SetStatus(types.StrategyStatusPaused)
+	m.Base.SetStatus(types.StrategyStatusPaused)
 	return nil
 }
 
 func (m *MomentumStrategy) Resume() error {
 	m.paused.Store(false)
-	m.SetStatus(types.StrategyStatusRunning)
+	m.Base.SetStatus(types.StrategyStatusRunning)
 	return nil
 }
-
-func (m *MomentumStrategy) SetStatus(s types.StrategyStatus) { m.BaseStrategy.SetStatus(s) }
 
 type Factory struct{}
 

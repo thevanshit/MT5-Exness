@@ -1,79 +1,86 @@
 package websocket
 
 import (
+	"encoding/json"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/mt5-exness/backend/internal/logger"
+	"github.com/mt5-exness/backend/internal/types"
 )
 
 type Server struct {
-	Hub_ *Hub
-	Addr string
-	Mux_ *http.ServeMux
+	hub  *Hub
+	addr string
+	mux  *http.ServeMux
 }
 
 type Hub struct {
-	Clients    map[*Client]bool
-	Broadcast  chan []byte
-	Register   chan *Client
-	Unregister chan *Client
-	mu        Mu
-	SymbolSubs map[string]map[*Client]bool
+	clients    map[*Client]bool
+	broadcast  chan []byte
+	register   chan *Client
+	unregister chan *Client
+	mu         sync.Mutex
+	symbolSubs map[string]map[*Client]bool
 }
-
-type Mu struct{}
-
-func (m *Mu) Lock()   {}
-func (m *Mu) Unlock() {}
 
 type Client struct {
-	Hub    *Hub
-	Conn   *websocket.Conn
-	Send   chan []byte
-	Addr   string
-	mu     RWMutex
-	Symbols map[string]bool
+	hub     *Hub
+	conn    *websocket.Conn
+	send    chan []byte
+	addr    string
+	mu      sync.RWMutex
+	symbols map[string]bool
 }
-
-type RWMutex struct{}
-
-func (m *RWMutex) Lock()   {}
-func (m *RWMutex) RLock()  {}
-func (m *RWMutex) Unlock() {}
-func (m *RWMutex) RUnlock() {}
 
 func NewServer(addr string) *Server {
 	hub := NewHub()
 	mux := http.NewServeMux()
-	return &Server{
-		Hub_: hub,
-		Addr: addr,
-		Mux_: mux,
+	srv := &Server{hub: hub, addr: addr, mux: mux}
+	mux.HandleFunc("/ws", srv.HandleWS)
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"status":"ok"}`))
+	})
+	return srv
+}
+
+func NewHub() *Hub {
+	return &Hub{
+		clients:    make(map[*Client]bool),
+		broadcast:  make(chan []byte, 1000),
+		register:   make(chan *Client, 100),
+		unregister: make(chan *Client, 100),
+		symbolSubs: make(map[string]map[*Client]bool),
 	}
 }
 
 func (h *Hub) Run() {
 	for {
 		select {
-		case client := <-h.Register:
+		case client := <-h.register:
 			h.mu.Lock()
-			h.Clients[client] = true
+			h.clients[client] = true
 			h.mu.Unlock()
-		case client := <-h.Unregister:
+			logger.Debug().Str("addr", client.addr).Msg("ws client connected")
+		case client := <-h.unregister:
 			h.mu.Lock()
-			if _, ok := h.Clients[client]; ok {
-				delete(h.Clients, client)
-				close(client.Send)
+			if _, ok := h.clients[client]; ok {
+				delete(h.clients, client)
+				close(client.send)
+				h.removeClient(client)
 			}
 			h.mu.Unlock()
-		case message := <-h.Broadcast:
+		case msg := <-h.broadcast:
 			h.mu.Lock()
-			for client := range h.Clients {
+			for client := range h.clients {
 				select {
-				case client.Send <- message:
+				case client.send <- msg:
 				default:
-					close(client.Send)
-					delete(h.Clients, client)
+					close(client.send)
+					delete(h.clients, client)
 				}
 			}
 			h.mu.Unlock()
@@ -81,22 +88,12 @@ func (h *Hub) Run() {
 	}
 }
 
-func (s *Server) Start() {
-	go s.Hub_.Run()
-	go func() {
-		http.ListenAndServe(s.Addr, s.Mux_)
-	}()
-}
-
-func (h *Hub) BroadcastToSymbol(symbol string, msg []byte) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if subs, ok := h.SymbolSubs[symbol]; ok {
-		for client := range subs {
-			select {
-			case client.Send <- msg:
-			default:
-			}
+func (h *Hub) removeClient(c *Client) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for sym := range c.symbols {
+		if subs, ok := h.symbolSubs[sym]; ok {
+			delete(subs, c)
 		}
 	}
 }
@@ -104,25 +101,55 @@ func (h *Hub) BroadcastToSymbol(symbol string, msg []byte) {
 func (h *Hub) Broadcast(msg []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for client := range h.Clients {
+	for client := range h.clients {
 		select {
-		case client.Send <- msg:
+		case client.send <- msg:
 		default:
 		}
 	}
 }
 
-func NewHub() *Hub {
-	return &Hub{
-		Clients:    make(map[*Client]bool),
-		Broadcast:  make(chan []byte, 1000),
-		Register:   make(chan *Client, 100),
-		Unregister: make(chan *Client, 100),
-		SymbolSubs: make(map[string]map[*Client]bool),
+func (h *Hub) BroadcastToSymbol(symbol string, msg []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if subs, ok := h.symbolSubs[symbol]; ok {
+		for client := range subs {
+			select {
+			case client.send <- msg:
+			default:
+			}
+		}
 	}
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) Subscribe(client *Client, symbol string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.symbolSubs[symbol]; !ok {
+		h.symbolSubs[symbol] = make(map[*Client]bool)
+	}
+	h.symbolSubs[symbol][client] = true
+	client.mu.Lock()
+	client.symbols[symbol] = true
+	client.mu.Unlock()
+}
+
+func (h *Hub) Unsubscribe(client *Client, symbol string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if subs, ok := h.symbolSubs[symbol]; ok {
+		delete(subs, client)
+	}
+	client.mu.Lock()
+	delete(client.symbols, symbol)
+	client.mu.Unlock()
+}
+
+func (s *Server) Start() {
+	go s.hub.Run()
+}
+
+func (s *Server) HandleWS(w http.ResponseWriter, r *http.Request) {
 	upgrader := websocket.Upgrader{
 		ReadBufferSize:  4096,
 		WriteBufferSize: 4096,
@@ -130,47 +157,95 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		logger.Error().Err(err).Msg("ws upgrade failed")
 		return
 	}
+
 	client := &Client{
-		Hub:    s.Hub_,
-		Conn:   conn,
-		Send:   make(chan []byte, 256),
-		Addr:   r.RemoteAddr,
-		Symbols: make(map[string]bool),
+		hub:     s.hub,
+		conn:    conn,
+		send:    make(chan []byte, 256),
+		addr:    r.RemoteAddr,
+		symbols: make(map[string]bool),
 	}
-	s.Hub_.Register <- client
-	go writePump(client)
-	go readPump(client)
+	s.hub.register <- client
+	go s.writePump(client)
+	go s.readPump(client)
 }
 
-func writePump(c *Client) {
-	defer c.Conn.Close()
-	for msg := range c.Send {
-		c.Conn.WriteMessage(websocket.TextMessage, msg)
-	}
-}
+func (s *Server) writePump(c *Client) {
+	ticker := time.NewTicker(54 * time.Second)
+	defer func() { ticker.Stop(); c.conn.Close() }()
 
-func readPump(c *Client) {
-	defer func() {
-		c.Hub.Unregister <- c
-		c.Conn.Close()
-	}()
 	for {
-		_, _, err := c.Conn.ReadMessage()
-		if err != nil {
-			break
+		select {
+		case msg, ok := <-c.send:
+			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if !ok {
+				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
+				return
+			}
+			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				return
+			}
+		case <-ticker.C:
+			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
 		}
 	}
 }
 
-func (h *Hub) SubscribeSymbol(client *Client, symbol string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if _, ok := h.SymbolSubs[symbol]; !ok {
-		h.SymbolSubs[symbol] = make(map[*Client]bool)
+func (s *Server) readPump(c *Client) {
+	defer func() { c.hub.unregister <- c; c.conn.Close() }()
+
+	c.conn.SetReadLimit(65536)
+	c.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	c.conn.SetPongHandler(func(string) error {
+		c.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		return nil
+	})
+
+	for {
+		_, data, err := c.conn.ReadMessage()
+		if err != nil {
+			break
+		}
+		var req struct {
+			Type    string   `json:"type"`
+			Symbol  string   `json:"symbol"`
+			Symbols []string `json:"symbols"`
+		}
+		if json.Unmarshal(data, &req) == nil {
+			switch req.Type {
+			case "subscribe":
+				if req.Symbol != "" {
+					s.hub.Subscribe(c, req.Symbol)
+				}
+				for _, sym := range req.Symbols {
+					s.hub.Subscribe(c, sym)
+				}
+			case "unsubscribe":
+				if req.Symbol != "" {
+					s.hub.Unsubscribe(c, req.Symbol)
+				}
+				for _, sym := range req.Symbols {
+					s.hub.Unsubscribe(c, sym)
+				}
+			}
+		}
 	}
-	h.SymbolSubs[symbol][client] = true
 }
 
-func (s *Server) Hub() *Hub { return s.Hub_ }
+func (s *Server) Hub() *Hub { return s.hub }
+
+func (s *Server) SendToSymbol(symbol string, msg *types.WSMessage) {
+	data, _ := json.Marshal(msg)
+	s.hub.BroadcastToSymbol(symbol, data)
+}
+
+func (s *Server) Broadcast(msg *types.WSMessage) {
+	data, _ := json.Marshal(msg)
+	s.hub.Broadcast(data)
+}

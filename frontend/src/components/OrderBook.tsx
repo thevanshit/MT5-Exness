@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
-import { useMarketData } from '../../hooks/useWebSocket';
-import { formatPrice, formatQty } from '../../utils/format';
+import { useMarketData } from '../hooks/useWebSocket';
+import { formatPrice, formatQty } from '../utils/format';
 
 export function OrderBook() {
   const { orderbook, ticker } = useMarketData();

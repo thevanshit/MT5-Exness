@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
-	"github.com/mt5-exness/backend/internal/logger"
 	"github.com/shopspring/decimal"
 )
 
@@ -68,7 +67,7 @@ func (rl *RateLimiter) Allow(endpoint string, weight int) bool {
 	}
 
 	total := 0
-	for _, t := range valid {
+	for range valid {
 		total += weight
 	}
 
@@ -419,7 +418,7 @@ func (c *Client) NewOCO(params *OCOParams) (*OCOResp, error) {
 	if params.AboveTrailing != 0     { p["aboveTrailingDelta"] = strconv.Itoa(params.AboveTrailing) }
 	if params.BelowTrailing != 0     { p["belowTrailingDelta"] = strconv.Itoa(params.BelowTrailing) }
 	if params.TimeInForce != ""       { p["aboveTimeInForce"] = params.TimeInForce }
-	if params.NewClientID != ""       { p["aboveClientOrderId"] = params.NewClientID }
+	if params.ClientOrderID != ""  { p["aboveClientOrderId"] = params.ClientOrderID }
 	if params.BelowClientID != ""     { p["belowClientOrderId"] = params.BelowClientID }
 
 	data, err := c.SignedRequest(http.MethodPost, "/api/v3/orderList/oco", p, params.RecvWindow)
@@ -539,4 +538,29 @@ func toInt64(v interface{}) int64 {
 
 func GenerateClientOrderID(prefix string) string {
 	return fmt.Sprintf("%s_%d_%d", prefix, time.Now().UnixMilli(), rand.Intn(99999))
+}
+
+func (c *Client) StartUserStream() (string, error) {
+	data, err := c.SignedRequest(http.MethodPost, "/api/v3/userDataStream", nil, 5000)
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		ListenKey string `json:"listenKey"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return "", err
+	}
+	return resp.ListenKey, nil
+}
+
+func (c *Client) KeepAliveUserStream(listenKey string) error {
+	data, err := c.SignedRequest(http.MethodPut, "/api/v3/userDataStream", map[string]string{"listenKey": listenKey}, 5000)
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		ListenKey string `json:"listenKey"`
+	}
+	return json.Unmarshal(data, &resp)
 }
