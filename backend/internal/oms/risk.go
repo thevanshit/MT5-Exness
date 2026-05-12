@@ -2,6 +2,7 @@ package oms
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/mt5-exness/backend/internal/binance"
@@ -32,6 +33,7 @@ type RiskManager struct {
 
 	positions map[string]*types.Position
 	balances  map[string]decimal.Decimal
+	mu        sync.RWMutex
 
 	onRiskReject func(string)
 }
@@ -55,35 +57,52 @@ func NewRiskManager(maxPosSize, maxExposure decimal.Decimal, maxPos int, drawdow
 }
 
 func (rm *RiskManager) CheckOrder(req *OrderRequest) error {
-	if rm.circuitBreaker {
-		if time.Since(rm.lastFailureTime) < rm.cooldownPeriod {
+	rm.mu.RLock()
+	cb := rm.circuitBreaker
+	cbTime := rm.lastFailureTime
+	cooldown := rm.cooldownPeriod
+	curBal := rm.currentBalance
+	peakBal := rm.peakBalance
+	drawdownPct := rm.maxDrawdownPct
+	dailyLoss := rm.dailyLoss
+	dailyLimit := rm.dailyLossLimit
+	posCount := len(rm.positions)
+	maxPos := rm.maxPositions
+	maxPosSize := rm.maxPositionSize
+	maxExp := rm.maxTotalExposure
+	rm.mu.RUnlock()
+
+	if cb {
+		if time.Since(cbTime) < cooldown {
 			return &RiskError{"circuit breaker open"}
 		}
+		rm.mu.Lock()
 		rm.circuitBreaker = false
+		rm.mu.Unlock()
 	}
 
-	if decimal.Zero.GreaterThan(rm.currentBalance) || (rm.peakBalance.GreaterThan(decimal.Zero) && rm.peakBalance.Sub(rm.currentBalance).Div(rm.peakBalance).GreaterThan(rm.maxDrawdownPct)) {
+	if decimal.Zero.GreaterThan(curBal) || (peakBal.GreaterThan(decimal.Zero) && peakBal.Sub(curBal).Div(peakBal).GreaterThan(drawdownPct)) {
 		rm.onRiskReject("max drawdown exceeded")
 		return &RiskError{"max drawdown exceeded"}
 	}
 
-	if rm.dailyLoss.GreaterThan(rm.dailyLossLimit) {
+	if dailyLoss.GreaterThan(dailyLimit) {
 		rm.onRiskReject("daily loss limit exceeded")
 		return &RiskError{"daily loss limit exceeded"}
 	}
 
-	if len(rm.positions) >= rm.maxPositions {
+	if posCount >= maxPos {
 		rm.onRiskReject("max positions reached")
 		return &RiskError{"max positions reached"}
 	}
 
-	if req.Qty.GreaterThan(rm.maxPositionSize) {
+	if req.Qty.GreaterThan(maxPosSize) {
 		rm.onRiskReject("position size exceeds max")
 		return &RiskError{"position size exceeds max"}
 	}
 
 	notional := req.Qty.Mul(req.Price)
-	if notional.GreaterThan(rm.maxTotalExposure) {
+	if notional.GreaterThan(maxExp) {
 		rm.onRiskReject("total exposure exceeds max")
 		return &RiskError{"total exposure exceeds max"}
 	}
@@ -92,6 +111,9 @@ func (rm *RiskManager) CheckOrder(req *OrderRequest) error {
 }
 
 func (rm *RiskManager) UpdatePosition(p *types.Position) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+
 	rm.positions[p.Symbol.String()] = p
 
 	totalExp := decimal.Zero
@@ -104,10 +126,15 @@ func (rm *RiskManager) UpdatePosition(p *types.Position) {
 }
 
 func (rm *RiskManager) RemovePosition(symbol string) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
 	delete(rm.positions, symbol)
 }
 
 func (rm *RiskManager) UpdateBalance(asset string, free, locked decimal.Decimal) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+
 	rm.balances[asset] = free.Add(locked)
 	if asset == "USDT" || asset == "BUSD" || asset == "BTC" {
 		rm.currentBalance = free.Add(locked)
@@ -149,14 +176,16 @@ func (rm *RiskManager) ResetDailyLoss() {
 }
 
 func (rm *RiskManager) GetStatus() *RiskStatus {
+	rm.mu.RLock()
+	defer rm.mu.RUnlock()
 	return &RiskStatus{
-		CurrentBalance:  rm.currentBalance,
-		PeakBalance:     rm.peakBalance,
-		DailyLoss:       rm.dailyLoss,
-		DrawdownPct:     decimal.Zero,
-		PositionsOpen:   len(rm.positions),
-		MaxPositions:    rm.maxPositions,
-		CircuitBreaker:  rm.circuitBreaker,
+		CurrentBalance:   rm.currentBalance,
+		PeakBalance:      rm.peakBalance,
+		DailyLoss:        rm.dailyLoss,
+		DrawdownPct:      decimal.Zero,
+		PositionsOpen:    len(rm.positions),
+		MaxPositions:     rm.maxPositions,
+		CircuitBreaker:   rm.circuitBreaker,
 		ConsecutiveFails: rm.consecutiveFails,
 	}
 }

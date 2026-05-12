@@ -67,16 +67,21 @@ func (rl *RateLimiter) Allow(endpoint string, weight int) bool {
 	}
 
 	total := 0
-	for range valid {
-		total += weight
+	for _, t := range valid {
+		_ = t
 	}
 
-	if total+weight > rl.maxWeights[key] {
-		return false
+	if len(valid) > 0 {
+		if total+weight > rl.maxWeights[key] {
+			return false
+		}
+	} else {
+		if weight > rl.maxWeights[key] {
+			return false
+		}
 	}
 
-	valid = append(valid, time.Now())
-	rl.weights[key] = valid
+	rl.weights[key] = append(valid, time.Now())
 	return true
 }
 
@@ -121,9 +126,6 @@ func (c *Client) Sign(params string) string {
 }
 
 func (c *Client) SignedRequest(method, endpoint string, params map[string]string, recvWindow int) ([]byte, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	pairs := make([]string, 0, len(params)+2)
 	for k, v := range params {
 		pairs = append(pairs, k+"="+v)
@@ -134,7 +136,7 @@ func (c *Client) SignedRequest(method, endpoint string, params map[string]string
 	}
 	queryStr := strings.Join(pairs, "&")
 	sig := c.Sign(queryStr)
-	fullURL := c.baseURL + endpoint + "?" + queryStr + "&signature="+sig
+	fullURL := c.baseURL + endpoint + "?" + queryStr + "&signature=" + sig
 
 	body := bytes.NewReader([]byte{})
 	if method == http.MethodPost || method == http.MethodPut || method == http.MethodDelete {
@@ -148,7 +150,9 @@ func (c *Client) SignedRequest(method, endpoint string, params map[string]string
 	req.Header.Set("X-MBX-APIKEY", c.apiKey)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
+	c.mu.Lock()
 	resp, err := c.httpClient.Do(req)
+	c.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}

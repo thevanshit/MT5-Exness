@@ -29,13 +29,14 @@ type SignalExecutor interface {
 }
 
 type Engine struct {
-	mu         sync.RWMutex
-	strategies map[string]Strategy
-	wg         sync.WaitGroup
-	done       chan struct{}
-	signalCh   chan *types.Signal
-	onSignal   func(*types.Signal)
-	onStatus   func(string, types.WSStrategyPayload)
+	mu               sync.RWMutex
+	strategies       map[string]Strategy
+	wg               sync.WaitGroup
+	done             chan struct{}
+	signalCh         chan *types.Signal
+	signalReaderOnce sync.Once
+	onSignal         func(*types.Signal)
+	onStatus         func(string, types.WSStrategyPayload)
 }
 
 func NewEngine() *Engine {
@@ -59,7 +60,6 @@ func (e *Engine) Register(s Strategy) error {
 
 func (e *Engine) Start(ctx context.Context, executor SignalExecutor) {
 	e.mu.RLock()
-	defer e.mu.RUnlock()
 	for id, s := range e.strategies {
 		if s.GetStatus() == types.StrategyStatusStopped {
 			continue
@@ -73,12 +73,31 @@ func (e *Engine) Start(ctx context.Context, executor SignalExecutor) {
 			}
 		}(id, s)
 	}
+	e.mu.RUnlock()
+
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		for {
+			select {
+			case <-e.done:
+				return
+			case sig, ok := <-e.signalCh:
+				if !ok {
+					return
+				}
+				if e.onSignal != nil {
+					e.onSignal(sig)
+				}
+			}
+		}
+	}()
 	logger.Info().Int("count", len(e.strategies)).Msg("algo engine started")
 }
 
 func (e *Engine) Stop() {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	for id, s := range e.strategies {
 		if err := s.Stop(); err != nil {
 			logger.Error().Str("strategy", id).Err(err).Msg("failed to stop strategy")
@@ -92,6 +111,7 @@ func (e *Engine) Stop() {
 func (e *Engine) StartStrategy(id string, ctx context.Context, executor SignalExecutor) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
 	s, ok := e.strategies[id]
 	if !ok {
 		return fmt.Errorf("strategy not found: %s", id)
@@ -103,6 +123,27 @@ func (e *Engine) StartStrategy(id string, ctx context.Context, executor SignalEx
 			logger.Error().Str("strategy", id).Err(err).Msg("strategy stopped")
 		}
 	}()
+
+	e.signalReaderOnce.Do(func() {
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			for {
+				select {
+				case <-e.done:
+					return
+				case sig, ok := <-e.signalCh:
+					if !ok {
+						return
+					}
+					if e.onSignal != nil {
+						e.onSignal(sig)
+					}
+				}
+			}
+		}()
+	})
+
 	logger.Info().Str("strategy", id).Msg("strategy started")
 	return nil
 }

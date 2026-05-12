@@ -135,16 +135,17 @@ func (c *WsClient) reconnect(ctx context.Context) bool {
 }
 
 type BinanceWS struct {
-	client     *WsClient
-	hub        interface{ BroadcastToSymbol(string, []byte) }
-	symbols    []string
-	timeframes []string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	onTicker   func(*types.WSTickerPayload)
-	onDepth    func(string, *types.DepthUpdatePayload)
-	onKline    func(string, *types.WSCandlePayload)
-	onTrade    func(*types.WSTradePayload)
+	client      *WsClient
+	hub         interface{ BroadcastToSymbol(string, []byte) }
+	symbols     []string
+	timeframes  []string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	onTicker    func(*types.WSTickerPayload)
+	onDepth     func(string, *types.DepthUpdatePayload)
+	onKline     func(string, *types.WSCandlePayload)
+	onTrade     func(*types.WSTradePayload)
+	reconnecting atomic.Bool
 }
 
 func NewBinanceWS(hub interface{ BroadcastToSymbol(string, []byte) }) *BinanceWS {
@@ -183,6 +184,9 @@ func (b *BinanceWS) Connect(ctx context.Context, symbols []string, timeframes ..
 }
 
 func (b *BinanceWS) reconnectLoop() {
+	connectCtx, connectCancel := context.WithCancel(context.Background())
+	defer connectCancel()
+
 	for attempt := 1; ; attempt++ {
 		select {
 		case <-b.ctx.Done():
@@ -193,7 +197,7 @@ func (b *BinanceWS) reconnectLoop() {
 				return
 			}
 			logger.Warn().Int("attempt", attempt).Msg("ws reconnecting to binance")
-			if err := b.Connect(b.ctx, b.symbols); err != nil {
+			if err := b.Connect(connectCtx, b.symbols); err != nil {
 				logger.Error().Err(err).Msg("ws reconnect failed")
 				continue
 			}
@@ -204,6 +208,9 @@ func (b *BinanceWS) reconnectLoop() {
 }
 
 func (b *BinanceWS) handleClose() {
+	if !b.reconnecting.CompareAndSwap(false, true) {
+		return
+	}
 	logger.Warn().Msg("ws connection closed, reconnecting")
 	b.cancel()
 	go b.reconnectLoop()

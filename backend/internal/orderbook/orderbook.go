@@ -94,6 +94,9 @@ func (b *Book) ApplySnapshot(lastUpdateID int64, bids, asks [][]string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	b.bids = make([]Level, 0, len(bids))
+	b.asks = make([]Level, 0, len(asks))
+
 	for _, level := range bids {
 		if len(level) < 2 {
 			continue
@@ -118,8 +121,8 @@ func (b *Book) ApplySnapshot(lastUpdateID int64, bids, asks [][]string) error {
 		b.asks = append(b.asks, Level{Price: price, Qty: qty})
 	}
 
-	sortLevels(b.bids, true)
-	sortLevels(b.asks, false)
+	sortLevels(b.bids, false)
+	sortLevels(b.asks, true)
 
 	b.lastUID.Store(lastUpdateID)
 	b.synced.Store(true)
@@ -263,11 +266,11 @@ func sortLevels(levels []Level, ascending bool) {
 	for i := 0; i < len(levels); i++ {
 		for j := i + 1; j < len(levels); j++ {
 			if ascending {
-				if levels[j].Price.GreaterThan(levels[i].Price) {
+				if levels[j].Price.LessThan(levels[i].Price) {
 					levels[i], levels[j] = levels[j], levels[i]
 				}
 			} else {
-				if levels[j].Price.LessThan(levels[i].Price) {
+				if levels[j].Price.GreaterThan(levels[i].Price) {
 					levels[i], levels[j] = levels[j], levels[i]
 				}
 			}

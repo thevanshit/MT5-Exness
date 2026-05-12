@@ -65,6 +65,7 @@ func (cs *CandleStore) AddCandle(c types.Candle) {
 
 	if len(cs.candles) > 0 && cs.candles[len(cs.candles)-1].Time == c.Time {
 		cs.candles[len(cs.candles)-1] = c
+		cs.last.Store(&cs.candles[len(cs.candles)-1])
 		return
 	}
 
@@ -72,7 +73,7 @@ func (cs *CandleStore) AddCandle(c types.Candle) {
 		cs.candles = cs.candles[1:]
 	}
 	cs.candles = append(cs.candles, c)
-	cs.last.Store(&c)
+	cs.last.Store(&cs.candles[len(cs.candles)-1])
 }
 
 func (cs *CandleStore) appendCandle(t int64, o, h, l, c, v decimal.Decimal, numTrades int64, closed bool) {

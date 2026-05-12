@@ -86,17 +86,63 @@ func (g *GridStrategy) Run(ctx context.Context, executor algo.SignalExecutor) er
 	g.Base.SetStatus(types.StrategyStatusRunning)
 	logger.Info().Str("strategy", g.Base.ID).Msg("grid strategy running")
 
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	levels := g.GridLevels
+	spacingPct := g.GridSpacing / 100.0
+	baseQty := g.BuyQty
+
+	g.mu.Lock()
+	g.Orders = make(map[string]*types.Order)
+	g.mu.Unlock()
+
+	placedOrders := make(map[int]bool)
+	lastPrice := decimal.Zero
 
 	for {
 		select {
 		case <-g.ctx.Done():
+			for range g.Orders {
+				if executor != nil {
+					sig := &types.Signal{
+						Symbol:     g.Base.Symbol,
+						StrategyID: g.Base.ID,
+						Action:     "cancel",
+						Price:      decimal.Zero,
+						Qty:        decimal.Zero,
+						Timestamp:  time.Now().UnixMilli(),
+					}
+					_ = executor.Execute(sig)
+				}
+			}
 			g.Base.SetStatus(types.StrategyStatusStopped)
 			return nil
-		case <-ticker.C:
-			if g.paused.Load() {
+		case <-time.After(5 * time.Second):
+			if g.paused.Load() || executor == nil {
 				continue
+			}
+
+			if lastPrice.IsZero() {
+				continue
+			}
+
+			levelCount := 0
+			for i := 1; i <= levels; i++ {
+				if !placedOrders[i] {
+					levelPrice := lastPrice.Mul(decimal.NewFromFloat(1 - spacingPct*float64(i)))
+					sig := &types.Signal{
+						Symbol:     g.Base.Symbol,
+						StrategyID: g.Base.ID,
+						Action:     "buy",
+						Price:      levelPrice,
+						Qty:        baseQty,
+						Timestamp:  time.Now().UnixMilli(),
+					}
+					_ = executor.Execute(sig)
+					placedOrders[i] = true
+					levelCount++
+					if levelCount >= 3 {
+						break
+					}
+				}
 			}
 		}
 	}
@@ -172,8 +218,21 @@ func (d *DCAStrategy) Run(ctx context.Context, executor algo.SignalExecutor) err
 			d.Base.SetStatus(types.StrategyStatusStopped)
 			return nil
 		case <-ticker.C:
-			if d.paused.Load() {
+			if d.paused.Load() || executor == nil {
 				continue
+			}
+			sig := &types.Signal{
+				Symbol:     d.Base.Symbol,
+				StrategyID: d.Base.ID,
+				Action:     "dca_buy",
+				Price:      decimal.Zero,
+				Qty:        d.Amount,
+				Timestamp:  time.Now().UnixMilli(),
+			}
+			if err := executor.Execute(sig); err != nil {
+				logger.Error().Err(err).Str("strategy", d.Base.ID).Msg("dca signal failed")
+			} else {
+				logger.Info().Str("strategy", d.Base.ID).Str("amount", d.Amount.String()).Msg("dca order placed")
 			}
 		}
 	}
@@ -258,8 +317,19 @@ func (m *MomentumStrategy) Run(ctx context.Context, executor algo.SignalExecutor
 			m.Base.SetStatus(types.StrategyStatusStopped)
 			return nil
 		case <-ticker.C:
-			if m.paused.Load() {
+			if m.paused.Load() || executor == nil {
 				continue
+			}
+			sig := &types.Signal{
+				Symbol:     m.Base.Symbol,
+				StrategyID: m.Base.ID,
+				Action:     "momentum",
+				Price:      decimal.Zero,
+				Qty:        m.Amount,
+				Timestamp:  time.Now().UnixMilli(),
+			}
+			if err := executor.Execute(sig); err != nil {
+				logger.Error().Err(err).Str("strategy", m.Base.ID).Msg("momentum signal failed")
 			}
 		}
 	}
