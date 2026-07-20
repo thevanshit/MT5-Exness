@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel>=0.41"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mt5-exness"
+version = "0.1.0"
+description = "Python-based MT5-Exness trading automation backend"
+authors = [
+    {name = "Vanshit Gaur", email = "your@email.com"}
+]
+license = {text = "MIT"}
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "MetaTrader5>=5.0.45",
+    "PyYAML>=6.0",
+    "pydantic>=2.0",
+    "pydantic-settings>=2.0",
+    "fastapi>=0.109",
+    "uvicorn[standard]>=0.27",
+    "click>=8.1",
+    "structlog>=24.1",
+]
+
+[project.scripts]
+mt5 = "mt5_exness.cli:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=4.1",
+    "httpx>=0.27",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.3",
+    "mypy>=1.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-v --cov=mt5_exness --cov-report=term-missing"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+ignore_missing_imports = true

@@ -1,0 +1,68 @@
+# MT5-Exness Trading Automation Configuration
+mt5:
+  # Exness server configuration - use appropriate suffix for account type
+  # -m: real       (e.g., Exness-MT5Real)
+  # -c: cent       (e.g., Exness-MT5Cent)
+  # -z: demo       (e.g., Exness-MT5Demo)
+  # -r: demo raw   (e.g., Exness-MT5Trial)
+  server: "Exness-MT5Real"
+  path: ""
+  timeout: 60000  # ms
+  enable_auto_connection: true
+  reconnection:
+    max_retries: 5
+    base_delay: 1.0  # seconds
+    max_delay: 30.0  # seconds
+
+symbols:
+  # Default symbol list to track
+  watchlist:
+    - "EURUSD"
+    - "GBPUSD"
+    - "XAUUSD"
+    - "BTCUSD"
+    - "ETHUSD"
+  # Exness suffixes to try when loading symbols
+  suffixes:
+    - ""
+    - ".m"
+    - ".c"
+    - ".z"
+    - ".r"
+
+timeframes:
+  M1: 1
+  M5: 5
+  M15: 15
+  M30: 30
+  H1: 60
+  H4: 240
+  D1: 1440
+  W1: 10080
+  MN1: 43200
+
+log:
+  level: "INFO"
+  format: "json"  # json or console
+  file: "logs/mt5-exness.log"
+  max_size: 10485760  # 10MB
+  backup_count: 5
+  redact_fields:
+    - "password"
+    - "secret"
+    - "key"
+    - "token"
+
+api:
+  host: "0.0.0.0"
+  port: 8000
+  reload: false
+  cors_origins:
+    - "*"
+
+trading:
+  max_positions: 10
+  max_position_size: 100.0  # lots
+  max_daily_loss: 0.0  # 0 = unlimited
+  default_slippage: 10  # points
+  risk_per_trade: 2.0  # percent

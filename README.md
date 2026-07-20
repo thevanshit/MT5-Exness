@@ -1,204 +1,299 @@
-# MT5-Exness Trading Terminal
+# MT5-Exness Trading Automation
 
-A professional-grade, low-latency trading terminal for Binance spot markets, built with Go (backend) and React/TypeScript (frontend).
-
-[![Go](https://img.shields.io/badge/Go-1.21+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev)
-[![React](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=white)](https://react.dev)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://postgresql.org)
-[![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)](https://docker.com)
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.109+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![MetaTrader5](https://img.shields.io/badge/MetaTrader5-5.0.45+-FF4500?style=flat-square)](https://www.mql5.com/en/docs/python_metatrader5)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
+
+A Python backend for automating trading via **MetaTrader 5** with **Exness** broker. Provides a REST API, CLI tool, and programmatic access for market data, order management, risk controls, and account operations — all with structured logging and Exness-specific optimizations.
+
+---
 
 ## Features
 
-### Core Trading
-- **Real-time Market Data** — Live WebSocket feeds for ticker, orderbook, candlesticks, and trades from Binance
-- **Order Management System (OMS)** — Channel-based single-writer pattern for thread-safe order dispatch
-- **Advanced Order Types** — Market, Limit, Stop, Stop-Limit, OCO (One-Cancels-Other), TWAP
-- **Risk Management** — Position limits, drawdown tracking, circuit breaker, daily loss limits
+- **MT5 Connection Manager** — Thread-safe singleton with auto-reconnect and exponential backoff
+- **Order Management** — Market, Limit, Stop orders with full SL/TP support
+- **Risk Management** — Position sizing, margin checks, daily loss limits, max position limits
+- **Market Data** — Real-time symbols, candlestick rates (OHLCV), ticks
+- **Account Management** — Balance, equity, positions, pending orders, trade history
+- **REST API** — FastAPI server with health, market data, account, and trading endpoints
+- **CLI Tool** — Full-featured Click CLI for all operations
+- **Structured Logging** — JSON logging with structlog, sensitive data redaction, file rotation
+- **Exness-Optimized** — Symbol suffix discovery (`.m`, `.c`, `.z`, `.r`), server configuration, stop level handling
 
-### Algo Trading
-- **Grid Trading** — Buy/sell orders placed at price intervals
-- **DCA (Dollar-Cost Averaging)** — Periodic purchases
-- **Momentum Strategy** — RSI-based trend following
-- Full start/stop/pause/resume from UI
-
-### Architecture
-- **Backend**: Go with goroutine-per-connection WebSocket, channel-based OMS, PostgreSQL persistence
-- **Frontend**: React 18 + TypeScript + Zustand + Lightweight Charts
-- **Single Binary Deployment** — Frontend served from embedded static files
-- **Graceful Shutdown** — Signal handling for clean termination
+---
 
 ## Quick Start
 
-### Prerequisites
-- Go 1.21+
-- Node.js 18+
-- Docker (for PostgreSQL, optional)
-
-### Build & Run
-
 ```bash
-# Clone and build
-make build
+# Install
+pip install -e .
 
-# Run the terminal
-make run
+# Or with dev dependencies
+pip install -e ".[dev]"
+
+# Setup environment
+cp .env.example .env
+# Edit .env with your MT5_ACCOUNT, MT5_PASSWORD, MT5_SERVER
 ```
 
-Or manually:
+---
+
+## CLI Usage
 
 ```bash
-# Build frontend
-cd frontend && npm install && npm run build && cd ..
+# Health
+mt5 health check
+mt5 health monitor --interval 5
 
-# Build backend
-cd backend && go build -o mt5-exness ./cmd/serve && cd ..
+# Account
+mt5 account info
+mt5 account positions
+mt5 account orders
+mt5 account history --days 30
 
-# Run
-./backend/mt5-exness
+# Market data
+mt5 market symbols
+mt5 market symbol EURUSD
+mt5 market rates EURUSD --timeframe H1 --count 20
+mt5 market tick XAUUSD
+
+# Trading
+mt5 trade market EURUSD buy 0.1 --sl 1.0800 --tp 1.0900
+mt5 trade pending EURUSD buy limit 1.0500 0.1 --sl 1.0400 --tp 1.0700
+mt5 trade close 12345678
+mt5 trade size EURUSD --risk 2 --sl-points 50
+mt5 trade modify 12345678 --sl 1.0700 --tp 1.1000
+
+# System
+mt5 system config
+mt5 system logs
 ```
 
-Open http://localhost:8080 in your browser.
+---
 
-### Development Mode
+## REST API
 
 ```bash
-# Start frontend dev server + backend
-make dev
+# Start the API server
+mt5 api serve
+
+# Or directly
+uvicorn mt5_exness.api.app:app --host 0.0.0.0 --port 8000
 ```
 
-### With Live Trading
+Interactive docs at [http://localhost:8000/docs](http://localhost:8000/docs).
 
-```bash
-export BINANCE_API_KEY=your_api_key
-export BINANCE_SECRET_KEY=your_secret_key
-export DATABASE_URL=postgres://user:pass@localhost:5432/trading
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/health` | Health check |
+| GET | `/market/symbols` | All symbols |
+| GET | `/market/symbols/{symbol}` | Symbol info |
+| GET | `/market/rates/{symbol}` | Candlestick data |
+| GET | `/market/tick/{symbol}` | Latest tick |
+| GET | `/account` | Account info |
+| GET | `/account/risk` | Risk metrics |
+| GET | `/account/positions` | Open positions |
+| GET | `/account/orders` | Pending orders |
+| GET | `/account/history` | Deal and order history |
+| POST | `/trade/orders/market` | Place market order |
+| POST | `/trade/orders/pending` | Place pending order |
+| POST | `/trade/positions/{ticket}/close` | Close position |
+| PUT | `/trade/orders/{ticket}` | Modify order SL/TP |
 
-make run
-```
-
-### PostgreSQL Setup (Optional)
-
-```bash
-docker compose up -d
-```
+---
 
 ## Project Structure
 
 ```
-MT5-Exness/
-├── backend/
-│   ├── cmd/serve/main.go          # Application entry point
-│   └── internal/
-│       ├── algo/engine.go          # Strategy engine
-│       ├── binance/
-│       │   ├── client.go           # REST client (HMAC signed)
-│       │   └── websocket.go       # WebSocket (market + user data)
-│       ├── db/db.go                # PostgreSQL repos
-│       ├── httpapi/server.go       # REST API server
-│       ├── market/market.go         # Multi-market data manager
-│       ├── oms/oms.go               # Order management system
-│       ├── oms/risk.go              # Risk manager
-│       ├── orderbook/orderbook.go   # Order book with depth sync
-│       ├── strategies/strategies.go # Grid, DCA, Momentum strategies
-│       ├── types/types.go          # Shared domain types
-│       ├── websocket/server.go     # Browser WebSocket hub
-│       └── logger/logger.go         # Structured logging (zerolog)
-├── frontend/
-│   ├── src/
-│   │   ├── App.tsx                 # Main application
-│   │   ├── components/              # UI components
-│   │   │   ├── Chart.tsx          # TradingView-style chart
-│   │   │   ├── OrderBook.tsx       # Depth visualization
-│   │   │   ├── TradePanel.tsx      # Order entry form
-│   │   │   ├── StrategyPanel.tsx    # Algo strategy management
-│   │   │   ├── Ticker.tsx          # Ticker tape & symbol selector
-│   │   │   └── Layout.tsx          # TopBar, Sidebar, StatusBar
-│   │   ├── hooks/useWebSocket.ts   # WebSocket hook with auto-reconnect
-│   │   ├── store/index.ts          # Zustand state stores
-│   │   ├── types/index.ts          # TypeScript interfaces
-│   │   └── utils/                  # Formatters, API client
-│   ├── dist/                       # Built frontend assets
-│   ├── package.json
-│   └── vite.config.ts
-├── docker-compose.yml              # PostgreSQL service
-├── Makefile                        # Build automation
-└── README.md
+mt5_exness/
+├── __init__.py                 # Package version
+├── __main__.py                 # CLI entry point (python -m mt5_exness)
+├── config.yaml                 # Default configuration
+│
+├── config/                     # Pydantic settings + YAML/Env loading
+│   ├── schema.py               # Timeframes, order types, Exness server suffixes
+│   ├── settings.py             # MTSettings (Pydantic v2)
+│   └── loader.py               # YAML discovery, flattening
+│
+├── mt5/                        # MT5 terminal connector
+│   ├── connector.py            # Thread-safe singleton, auto-reconnect
+│   ├── health.py               # HealthMonitor, HealthStatus
+│   └── initializer.py          # Terminal path detection
+│
+├── market/                     # Market data access
+│   ├── symbols.py              # Symbol info, discovery, Exness suffixes
+│   ├── rates.py                # Candlestick data (OHLCV)
+│   ├── ticks.py                # Tick data
+│   └── serializers.py          # Numpy-to-native conversion
+│
+├── account/                    # Account data access
+│   ├── info.py                 # Balance, equity, margin, leverage
+│   ├── positions.py            # Open positions
+│   ├── orders.py               # Pending orders
+│   ├── history.py              # Deal and order history
+│   └── serializers.py          # Numpy-to-native conversion
+│
+├── trading/                    # Trading operations
+│   ├── orders.py               # Market/pending order placement, modification
+│   ├── positions.py            # Position closure (full, partial, by symbol)
+│   ├── validation.py           # Order validation, margin checks, daily loss
+│   ├── risk.py                 # Position sizing, pip value, risk metrics
+│   └── serializers.py          # Numpy-to-native conversion
+│
+├── api/                        # FastAPI REST API
+│   ├── app.py                  # App factory with lifespan
+│   ├── middleware.py           # Request logging, exception handlers
+│   ├── routes/
+│   │   ├── health.py           # Health check endpoint
+│   │   ├── market.py           # Market data endpoints
+│   │   ├── account.py          # Account endpoints
+│   │   └── trading.py          # Trading endpoints
+│   └── models/
+│       ├── requests.py         # Pydantic request models
+│       └── responses.py        # Response models
+│
+├── cli/                        # Click CLI
+│   ├── __init__.py             # Root CLI group
+│   └── commands/
+│       ├── health.py           # Health commands
+│       ├── account.py          # Account commands
+│       ├── market.py           # Market commands
+│       ├── trading.py          # Trading commands
+│       └── system.py           # System commands
+│
+├── exceptions/                 # Domain exception hierarchy
+│   ├── base.py                 # ConnectionError, AuthError, TradingError, etc.
+│   ├── codes.py                # MT5 return code mappings
+│   └── handlers.py             # @safe_mt5_operation decorator, MT5Operation context
+│
+└── logging/                    # Structured logging
+    ├── logger.py               # structlog setup, RedactionProcessor
+    ├── filters.py              # Health check filter, correlation filter
+    └── formatters.py           # JSON formatter, sensitive data filter
 ```
 
-## API Endpoints
+---
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/health` | Health check |
-| GET | `/api/balance` | Account balances |
-| GET | `/api/positions` | Open positions |
-| GET | `/api/orders` | Order history |
-| POST | `/api/orders/place` | Place new order |
-| DELETE | `/api/orders/cancel` | Cancel order |
-| GET | `/api/strategies` | List strategies |
-| POST | `/api/strategies/create` | Create strategy |
-| PUT | `/api/strategies/{id}` | Start/stop/pause/resume |
-| GET | `/api/klines` | Historical klines |
-| GET | `/health` | HTTP health check |
-| WS | `/ws` | WebSocket for real-time data |
+## Configuration
 
-## WebSocket Messages
+The configuration is resolved with the following precedence (highest wins):
 
-Subscribe to streams:
-```json
-{"type":"subscribe","symbols":["BTCUSDT","ETHUSDT"]}
+```
+Environment variables → YAML file → Defaults
 ```
 
-Receive ticker updates:
-```json
-{"type":"ticker","symbol":"BTCUSDT","data":{"lastPrice":80400,"priceChgPct":2.5,...}}
-```
-
-## Environment Variables
+### Key Environment Variables
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `DATABASE_URL` | PostgreSQL connection | `postgres://postgres:postgres@localhost:5432/trading?sslmode=disable` |
-| `BINANCE_API_KEY` | Binance API key | — |
-| `BINANCE_SECRET_KEY` | Binance secret key | — |
+| `MT5_ACCOUNT` | MT5 account number | — |
+| `MT5_PASSWORD` | MT5 account password | — |
+| `MT5_SERVER` | MT5 server name | `Exness-MT5Real` |
+| `MT5_PATH` | MT5 terminal path (Windows) | auto-detected |
+| `API_HOST` | FastAPI bind address | `0.0.0.0` |
+| `API_PORT` | FastAPI port | `8000` |
+| `LOG_LEVEL` | Logging level | `INFO` |
+| `LOG_FORMAT` | Log output format (`json` or `console`) | `json` |
+
+### Configuration File (`config.yaml`)
+
+```yaml
+mt5:
+  server: "Exness-MT5Real"
+  timeout: 60000
+  reconnection:
+    max_retries: 5
+    base_delay: 1.0
+    max_delay: 30.0
+
+symbols:
+  watchlist:
+    - "EURUSD"
+    - "GBPUSD"
+    - "XAUUSD"
+  suffixes:
+    - ""
+    - ".m"
+    - ".c"
+    - ".z"
+    - ".r"
+
+trading:
+  max_positions: 10
+  max_position_size: 100.0
+  max_daily_loss: 0.0
+  risk_per_trade: 2.0
+```
+
+---
+
+## Exness-Specific Features
+
+- **Symbol Suffix Auto-Discovery** — Tries `.m` (real), `.c` (cent), `.z` (demo), `.r` (trial raw) suffixes automatically when loading symbols
+- **Multi-Server Support** — Pre-configured for `Exness-MT5Real`, `Exness-MT5Trial`, `Exness-MT5Demo`, `Exness-MT5Cent`
+- **Stop Level Handling** — Respects broker-enforced `STOPS_LEVEL` to reject orders with SL/TP too close to market
+- **ORDER_FILLING_IOC** — Uses Immediate-or-Cancel execution for Exness account compatibility
+- **Exness-Branded Terminal** — Works with the official Exness MT5 terminal build
+
+---
 
 ## Architecture Decisions
 
-- **Single-writer OMS**: Channel-based dispatch avoids mutex contention, provides natural backpressure
-- **PostgreSQL over SQLite**: SQLite has 96% concurrent-write failure rate under load
-- **Embedded Hub interface**: `BinanceWS` accepts `interface{BroadcastToSymbol(string, []byte)}` to avoid circular imports
-- **Strategy interface**: Uses `GetID()`/`GetName()`/`GetSymbol()` to avoid field-method name collisions
-- **No external JSON library**: stdlib `encoding/json` sufficient for this scope; avoids dependency conflicts
+| Decision | Rationale |
+|----------|-----------|
+| **Thread-safe singleton connector** | `threading.Lock` wraps MT5 initialization to prevent concurrent access crashes |
+| **Exponential backoff reconnection** | Progressive delays (1s → 30s) avoid hammering the MT5 terminal on reconnect |
+| **Numpy-to-native conversion** | MT5 returns numpy arrays — custom serializers convert to plain Python types for JSON safety |
+| **Structured logging with redaction** | `structlog` with `RedactionProcessor` strips passwords/secrets from log output automatically |
+| **Domain exception hierarchy** | `ConnectionError`, `AuthError`, `TradingError`, etc. with MT5 return code mapping for clear error handling |
+| **Pydantic v2 settings** | Type-safe configuration from YAML + env vars with validation |
 
-## Makefile Targets
+---
 
+## Development
+
+```bash
+# Install dev dependencies
+pip install -e ".[dev]"
+
+# Run tests
+make python-test
+# or
+python -m pytest tests/ -v --cov=mt5_exness --cov-report=term-missing
+
+# Lint
+make python-lint
+make python-lint-fix
+
+# Type check
+make python-typecheck
+
+# Dev server (hot reload)
+make python-dev
+# or
+uvicorn mt5_exness.api.app:app --reload --host 0.0.0.0 --port 8000
 ```
-make build             Build frontend + backend binary
-make run               Build and run
-make dev               Dev mode (frontend + backend)
-make dev-backend-only  Backend only
-make clean             Remove artifacts
-make test              Run backend tests
-make lint              Go vet + fmt
-make docker-up         Start PostgreSQL
-make docker-down       Stop PostgreSQL
+
+### Docker
+
+```docker-compose.yml" is for PostgreSQL persistence (optional, used when the full stack includes the legacy Go backend):
+```bash
+docker compose up -d
 ```
 
-## Status
+---
 
-**Phase 1-4 Complete:**
-- ✅ Real-time WebSocket data flow (Binance → backend → browser)
-- ✅ REST API for orders, balance, klines, strategies
-- ✅ User data stream for live order updates
-- ✅ Strategy management (create/start/stop/pause/resume)
-- ✅ Order placement (all order types in UI)
-- ✅ Position tracking and PnL display
-- ✅ OCO/TWAP/advanced order forms
-- ✅ Chart with historical klines fetch
-- ✅ Status bar with live counts
-- ✅ Single binary build
-- ✅ Makefile automation
+## Requirements
 
-**Next:** Add tests,Trailing stop in OMS, More timeframes for chart, Mobile responsive layout
+- **Python 3.10+**
+- **MetaTrader 5 terminal** — Standard MT5 or [Exness-branded MT5](https://www.exness.com/download/mt5/) installed on the same machine
+- **Exness trading account** — Demo or real with API trading enabled
+
+> **Note:** MetaTrader 5 is a Windows application. On macOS/Linux, run via Wine/Crossover or use a Windows VM/cloud server where MT5 is installed.
+
+---
+
+## License
+
+MIT
