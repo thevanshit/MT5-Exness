@@ -2,15 +2,33 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.109+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![React](https://img.shields.io/badge/React-18+-61DAFB?style=flat-square&logo=react&logoColor=white)](https://react.dev)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.6+-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![MetaTrader5](https://img.shields.io/badge/MetaTrader5-5.0.45+-FF4500?style=flat-square)](https://www.mql5.com/en/docs/python_metatrader5)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-A Python backend for automating trading via **MetaTrader 5** with **Exness** broker. Provides a REST API, CLI tool, and programmatic access for market data, order management, risk controls, and account operations — all with structured logging and Exness-specific optimizations.
+A full-stack trading automation platform for **MetaTrader 5** with **Exness** broker.
+
+- **Python backend** — REST API, CLI tool, and programmatic access for market data, order management, risk controls, and account operations with structured logging and Exness-specific optimizations.
+- **TypeScript frontend** — React 18 dashboard with live charts, position monitoring, and order management.
+
+---
+
+## Architecture
+
+```
+┌──────────────┐     HTTP/REST      ┌──────────────────┐      MT5 API      ┌─────────────┐
+│  Frontend    │ ──────────────────> │   Python Backend  │ ───────────────> │  MT5/Exness │
+│  React/TS    │ <────────────────── │   FastAPI + CLI   │ <─────────────── │   Terminal  │
+│  Vite/Zustand│     JSON/WS        │   Pydantic/M5     │     Response     │             │
+└──────────────┘                    └──────────────────┘                  └─────────────┘
+```
 
 ---
 
 ## Features
 
+### Python Backend
 - **MT5 Connection Manager** — Thread-safe singleton with auto-reconnect and exponential backoff
 - **Order Management** — Market, Limit, Stop orders with full SL/TP support
 - **Risk Management** — Position sizing, margin checks, daily loss limits, max position limits
@@ -21,12 +39,21 @@ A Python backend for automating trading via **MetaTrader 5** with **Exness** bro
 - **Structured Logging** — JSON logging with structlog, sensitive data redaction, file rotation
 - **Exness-Optimized** — Symbol suffix discovery (`.m`, `.c`, `.z`, `.r`), server configuration, stop level handling
 
+### Frontend (React/TypeScript)
+- **Live Dashboard** — Real-time account overview, balance/equity charts
+- **Market Data Viewer** — Candlestick charts (lightweight-charts), symbol browser
+- **Position Management** — Open positions table with P&L tracking
+- **Order Placement** — Market and pending order forms with risk calculation
+- **State Management** — Zustand stores with type-safe React hooks
+
 ---
 
 ## Quick Start
 
+### Backend
+
 ```bash
-# Install
+# Install Python dependencies
 pip install -e .
 
 # Or with dev dependencies
@@ -35,6 +62,24 @@ pip install -e ".[dev]"
 # Setup environment
 cp .env.example .env
 # Edit .env with your MT5_ACCOUNT, MT5_PASSWORD, MT5_SERVER
+```
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+### Full Stack
+
+```bash
+# Terminal 1: Python API server
+uvicorn mt5_exness.api.app:app --reload --host 0.0.0.0 --port 8000
+
+# Terminal 2: Frontend dev server
+cd frontend && npm run dev
 ```
 
 ---
@@ -68,19 +113,14 @@ mt5 trade modify 12345678 --sl 1.0700 --tp 1.1000
 # System
 mt5 system config
 mt5 system logs
+
+# Start the API server
+mt5 api serve
 ```
 
 ---
 
 ## REST API
-
-```bash
-# Start the API server
-mt5 api serve
-
-# Or directly
-uvicorn mt5_exness.api.app:app --host 0.0.0.0 --port 8000
-```
 
 Interactive docs at [http://localhost:8000/docs](http://localhost:8000/docs).
 
@@ -106,71 +146,92 @@ Interactive docs at [http://localhost:8000/docs](http://localhost:8000/docs).
 ## Project Structure
 
 ```
-mt5_exness/
-├── __init__.py                 # Package version
-├── __main__.py                 # CLI entry point (python -m mt5_exness)
-├── config.yaml                 # Default configuration
+mt5_exness/                  # Python backend package
+├── __init__.py              # Package version
+├── __main__.py              # CLI entry point (python -m mt5_exness)
+├── config.yaml              # Default configuration
 │
-├── config/                     # Pydantic settings + YAML/Env loading
-│   ├── schema.py               # Timeframes, order types, Exness server suffixes
-│   ├── settings.py             # MTSettings (Pydantic v2)
-│   └── loader.py               # YAML discovery, flattening
+├── config/                  # Pydantic settings + YAML/Env loading
+│   ├── schema.py            # Timeframes, order types, Exness server suffixes
+│   ├── settings.py          # MTSettings (Pydantic v2)
+│   └── loader.py            # YAML discovery, flattening
 │
-├── mt5/                        # MT5 terminal connector
-│   ├── connector.py            # Thread-safe singleton, auto-reconnect
-│   ├── health.py               # HealthMonitor, HealthStatus
-│   └── initializer.py          # Terminal path detection
+├── mt5/                     # MT5 terminal connector
+│   ├── connector.py         # Thread-safe singleton, auto-reconnect
+│   ├── health.py            # HealthMonitor, HealthStatus
+│   └── initializer.py       # Terminal path detection
 │
-├── market/                     # Market data access
-│   ├── symbols.py              # Symbol info, discovery, Exness suffixes
-│   ├── rates.py                # Candlestick data (OHLCV)
-│   ├── ticks.py                # Tick data
-│   └── serializers.py          # Numpy-to-native conversion
+├── market/                  # Market data access
+│   ├── symbols.py           # Symbol info, discovery, Exness suffixes
+│   ├── rates.py             # Candlestick data (OHLCV)
+│   ├── ticks.py             # Tick data
+│   └── serializers.py       # Numpy-to-native conversion
 │
-├── account/                    # Account data access
-│   ├── info.py                 # Balance, equity, margin, leverage
-│   ├── positions.py            # Open positions
-│   ├── orders.py               # Pending orders
-│   ├── history.py              # Deal and order history
-│   └── serializers.py          # Numpy-to-native conversion
+├── account/                 # Account data access
+│   ├── info.py              # Balance, equity, margin, leverage
+│   ├── positions.py         # Open positions
+│   ├── orders.py            # Pending orders
+│   ├── history.py           # Deal and order history
+│   └── serializers.py       # Numpy-to-native conversion
 │
-├── trading/                    # Trading operations
-│   ├── orders.py               # Market/pending order placement, modification
-│   ├── positions.py            # Position closure (full, partial, by symbol)
-│   ├── validation.py           # Order validation, margin checks, daily loss
-│   ├── risk.py                 # Position sizing, pip value, risk metrics
-│   └── serializers.py          # Numpy-to-native conversion
+├── trading/                 # Trading operations
+│   ├── orders.py            # Market/pending order placement, modification
+│   ├── positions.py         # Position closure (full, partial, by symbol)
+│   ├── validation.py        # Order validation, margin checks, daily loss
+│   ├── risk.py              # Position sizing, pip value, risk metrics
+│   └── serializers.py       # Numpy-to-native conversion
 │
-├── api/                        # FastAPI REST API
-│   ├── app.py                  # App factory with lifespan
-│   ├── middleware.py           # Request logging, exception handlers
+├── api/                     # FastAPI REST API
+│   ├── app.py               # App factory with lifespan
+│   ├── middleware.py        # Request logging, exception handlers
 │   ├── routes/
-│   │   ├── health.py           # Health check endpoint
-│   │   ├── market.py           # Market data endpoints
-│   │   ├── account.py          # Account endpoints
-│   │   └── trading.py          # Trading endpoints
+│   │   ├── health.py        # Health check endpoint
+│   │   ├── market.py        # Market data endpoints
+│   │   ├── account.py       # Account endpoints
+│   │   └── trading.py       # Trading endpoints
 │   └── models/
-│       ├── requests.py         # Pydantic request models
-│       └── responses.py        # Response models
+│       ├── requests.py      # Pydantic request models
+│       └── responses.py     # Response models
 │
-├── cli/                        # Click CLI
-│   ├── __init__.py             # Root CLI group
+├── cli/                     # Click CLI
+│   ├── __init__.py          # Root CLI group
 │   └── commands/
-│       ├── health.py           # Health commands
-│       ├── account.py          # Account commands
-│       ├── market.py           # Market commands
-│       ├── trading.py          # Trading commands
-│       └── system.py           # System commands
+│       ├── health.py        # Health commands
+│       ├── account.py       # Account commands
+│       ├── market.py        # Market commands
+│       ├── trading.py       # Trading commands
+│       └── system.py        # System commands
 │
-├── exceptions/                 # Domain exception hierarchy
-│   ├── base.py                 # ConnectionError, AuthError, TradingError, etc.
-│   ├── codes.py                # MT5 return code mappings
-│   └── handlers.py             # @safe_mt5_operation decorator, MT5Operation context
+├── exceptions/              # Domain exception hierarchy
+│   ├── base.py              # ConnectionError, AuthError, TradingError, etc.
+│   ├── codes.py             # MT5 return code mappings
+│   └── handlers.py          # @safe_mt5_operation decorator, MT5Operation context
 │
-└── logging/                    # Structured logging
-    ├── logger.py               # structlog setup, RedactionProcessor
-    ├── filters.py              # Health check filter, correlation filter
-    └── formatters.py           # JSON formatter, sensitive data filter
+└── logging/                 # Structured logging
+    ├── logger.py            # structlog setup, RedactionProcessor
+    ├── filters.py           # Health check filter, correlation filter
+    └── formatters.py        # JSON formatter, sensitive data filter
+
+frontend/                    # React/TypeScript frontend
+├── src/
+│   ├── App.tsx              # Root component
+│   ├── main.tsx             # Entry point
+│   ├── components/          # Reusable UI components
+│   ├── hooks/               # Custom React hooks
+│   ├── store/               # Zustand state stores
+│   ├── types/               # TypeScript type definitions
+│   └── utils/               # Utility functions
+├── public/                  # Static assets
+├── index.html
+├── vite.config.ts
+├── tsconfig.json
+└── package.json
+
+tests/                       # Python test suite (408 tests)
+├── conftest.py              # Fixtures, mocks, session-scoped env vars
+├── mocks/
+│   └── mt5_mock.py          # Complete MT5 mock (18 functions)
+└── test_*.py                # Module-specific test files
 ```
 
 ---
@@ -190,7 +251,6 @@ Environment variables → YAML file → Defaults
 | `MT5_ACCOUNT` | MT5 account number | — |
 | `MT5_PASSWORD` | MT5 account password | — |
 | `MT5_SERVER` | MT5 server name | `Exness-MT5Real` |
-| `MT5_PATH` | MT5 terminal path (Windows) | auto-detected |
 | `API_HOST` | FastAPI bind address | `0.0.0.0` |
 | `API_PORT` | FastAPI port | `8000` |
 | `LOG_LEVEL` | Logging level | `INFO` |
@@ -248,36 +308,36 @@ trading:
 | **Structured logging with redaction** | `structlog` with `RedactionProcessor` strips passwords/secrets from log output automatically |
 | **Domain exception hierarchy** | `ConnectionError`, `AuthError`, `TradingError`, etc. with MT5 return code mapping for clear error handling |
 | **Pydantic v2 settings** | Type-safe configuration from YAML + env vars with validation |
+| **React + Zustand frontend** | Lightweight state management with type-safe TypeScript stores and hooks |
+| **Vite build tooling** | Fast HMR during development, optimized production builds |
 
 ---
 
 ## Development
 
 ```bash
-# Install dev dependencies
+# Install Python dev dependencies
 pip install -e ".[dev]"
 
-# Run tests
-make python-test
+# Run tests (408 tests)
+make test
 # or
 python -m pytest tests/ -v --cov=mt5_exness --cov-report=term-missing
 
 # Lint
-make python-lint
+make lint
 make python-lint-fix
 
 # Type check
 make python-typecheck
 
-# Dev server (hot reload)
-make python-dev
-# or
-uvicorn mt5_exness.api.app:app --reload --host 0.0.0.0 --port 8000
+# Dev servers
+make python-dev          # FastAPI with hot reload
+cd frontend && npm run dev  # Vite dev server
 ```
 
-### Docker
+### Docker (PostgreSQL)
 
-```docker-compose.yml" is for PostgreSQL persistence (optional, used when the full stack includes the legacy Go backend):
 ```bash
 docker compose up -d
 ```
@@ -287,6 +347,7 @@ docker compose up -d
 ## Requirements
 
 - **Python 3.10+**
+- **Node.js 18+** (for frontend development)
 - **MetaTrader 5 terminal** — Standard MT5 or [Exness-branded MT5](https://www.exness.com/download/mt5/) installed on the same machine
 - **Exness trading account** — Demo or real with API trading enabled
 
