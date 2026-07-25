@@ -68,3 +68,8 @@ dmypy.json
 # Temp files
 .tmp/
 .opencode/
+
+# Node / Frontend
+node_modules/
+.vite/
+frontend/dist/
